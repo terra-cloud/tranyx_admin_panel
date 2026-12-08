@@ -5,6 +5,7 @@ import 'package:jaspr_riverpod/jaspr_riverpod.dart';
 import 'package:riverpod/legacy.dart';
 
 import '../core/providers/environment_provider.dart';
+import '../core/services/booking_financials.dart';
 
 // Navigation tab: 'services', 'vehicles', 'properties'
 final bookingsTabProvider = StateProvider<String>((ref) => 'services');
@@ -156,6 +157,35 @@ class _BookingsPageState extends State<BookingsPage> {
 
   // Single booking detailed view state
   BookingData? _detailsModalItem;
+  String? _escrowBookingId;
+  Map<String, dynamic>? _escrowData;
+
+  void _openBooking(BookingData item, String tab) {
+    setState(() {
+      _detailsModalItem = item;
+      _escrowBookingId = null;
+      _escrowData = null;
+    });
+    _loadEscrow(item.id, tab);
+  }
+
+  void _loadEscrow(String id, String tab) {
+    if (tab != 'vehicles' && tab != 'properties') return;
+    final collection = tab == 'vehicles' ? 'rental_escrows' : 'property_escrows';
+    context.read(firestoreProvider).collection(collection).doc(id).get().then((doc) {
+      if (!mounted || _detailsModalItem?.id != id) return;
+      setState(() {
+        _escrowBookingId = id;
+        _escrowData = doc.data();
+      });
+    }, onError: (Object _) {
+      if (!mounted || _detailsModalItem?.id != id) return;
+      setState(() {
+        _escrowBookingId = id;
+        _escrowData = null;
+      });
+    });
+  }
 
   @override
   Component build(BuildContext context) {
@@ -227,9 +257,7 @@ class _BookingsPageState extends State<BookingsPage> {
               rawData: data,
             );
           }
-          setState(() {
-            _detailsModalItem = item;
-          });
+          _openBooking(item, activeTab);
         }
       });
     }
@@ -445,76 +473,19 @@ class _BookingsPageState extends State<BookingsPage> {
                     ),
                   ]),
 
-                  // Financial Breakdown & Promotion Reconciliation
-                  (() {
-                    final raw = _detailsModalItem!.rawData;
-                    final totalCost =
-                        (raw['totalCost'] as num?)?.toDouble() ?? (raw['proposalRate'] as num?)?.toDouble() ?? 0.0;
-                    final platformFee = (raw['platformFee'] as num?)?.toDouble() ?? (totalCost * 0.10);
-                    final listingPrice =
-                        (raw['basePrice'] as num?)?.toDouble() ??
-                        (raw['listingPrice'] as num?)?.toDouble() ??
-                        (totalCost - platformFee > 0 ? totalCost - platformFee : totalCost);
-                    final promoCode = raw['promoCode'] as String? ?? raw['promotion'] as String?;
-                    final promoDiscount =
-                        (raw['promoDiscount'] as num?)?.toDouble() ??
-                        (raw['discountAmount'] as num?)?.toDouble() ??
-                        0.0;
-                    final finalPlatformFee = (platformFee - promoDiscount).clamp(0.0, platformFee);
-                    final customerPaid = listingPrice + finalPlatformFee;
-                    final providerSettlement = listingPrice;
-
-                    return div(classes: 'flex flex-col gap-2 border-t border-zinc-100 pt-3', [
-                      div(classes: 'flex items-center justify-between', [
-                        span(classes: 'text-[9px] font-extrabold text-zinc-400 uppercase tracking-wider', [
-                          Component.text('Financial Reconciliation Breakdown'),
-                        ]),
-                        span(classes: 'text-[9px] font-bold text-emerald-600', [
-                          Component.text('🛡️ Base Price Protected'),
-                        ]),
-                      ]),
-                      div(
-                        classes: 'bg-zinc-50 p-3 rounded-xl border border-zinc-200/40 flex flex-col gap-1.5 text-xs',
-                        [
-                          div(classes: 'flex justify-between text-zinc-800 font-semibold', [
-                            span([Component.text('Listing Price (Provider Base):')]),
-                            span([Component.text('₱${listingPrice.toStringAsFixed(2)}')]),
-                          ]),
-                          div(classes: 'flex justify-between text-zinc-600', [
-                            span([Component.text('Original TRANYX Platform Fee:')]),
-                            span([Component.text('₱${platformFee.toStringAsFixed(2)}')]),
-                          ]),
-                          if (promoCode != null && promoCode.isNotEmpty) ...[
-                            div(
-                              classes: 'flex justify-between text-emerald-600 font-bold bg-emerald-50/70 p-1.5 rounded',
-                              [
-                                span([Component.text('Promo ($promoCode) Fee Waiver:')]),
-                                span([Component.text('-₱${promoDiscount.toStringAsFixed(2)}')]),
-                              ],
-                            ),
-                            div(classes: 'flex justify-between text-zinc-500 font-medium', [
-                              span([Component.text('Final Platform Fee Collected:')]),
-                              span([Component.text('₱${finalPlatformFee.toStringAsFixed(2)}')]),
-                            ]),
-                          ],
-                          div(
-                            classes: 'flex justify-between text-zinc-900 font-black border-t border-zinc-200/50 pt-1.5',
-                            [
-                              span([Component.text('Customer Total Paid:')]),
-                              span(classes: 'text-indigo-600', [Component.text('₱${customerPaid.toStringAsFixed(2)}')]),
-                            ],
-                          ),
-                          div(
-                            classes: 'flex justify-between text-emerald-800 font-black bg-emerald-50 p-1.5 rounded-lg border border-emerald-100 mt-1',
-                            [
-                              span([Component.text('Provider Settlement (100% Unchanged):')]),
-                              span([Component.text('₱${providerSettlement.toStringAsFixed(2)}')]),
-                            ],
-                          ),
-                        ],
+                  bookingFinancialBreakdown(
+                    presentBookingFinancials(
+                      BookingFinancials.resolve(
+                        booking: _detailsModalItem!.rawData,
+                        escrow: _escrowBookingId == _detailsModalItem!.id ? _escrowData : null,
+                        kind: activeTab == 'properties'
+                            ? BookingKind.property
+                            : activeTab == 'vehicles'
+                            ? BookingKind.vehicle
+                            : BookingKind.service,
                       ),
-                    ]);
-                  })(),
+                    ),
+                  ),
 
                   // Blockchain signature if available
                   if (_detailsModalItem!.rawData['signature'] != null || _detailsModalItem!.rawData['txHash'] != null)
@@ -755,7 +726,7 @@ class _BookingsPageState extends State<BookingsPage> {
                         classes: 'hover:bg-[#fcfdfc] transition-colors cursor-pointer',
                         events: {
                           'click': (e) {
-                            setState(() => _detailsModalItem = item);
+                            _openBooking(item, activeTab);
                           },
                         },
                         [
@@ -863,4 +834,35 @@ class _BookingsPageState extends State<BookingsPage> {
       ),
     ]);
   }
+}
+
+Component bookingFinancialBreakdown(BookingFinancialView view) {
+  return div(classes: 'flex flex-col gap-2 border-t border-zinc-100 pt-3', [
+    span(classes: 'text-[9px] font-extrabold text-zinc-400 uppercase tracking-wider', [
+      Component.text('Financial Reconciliation Breakdown'),
+    ]),
+    div(
+      classes: 'bg-zinc-50 p-3 rounded-xl border border-zinc-200/40 flex flex-col gap-1.5 text-xs',
+      [
+        for (final row in view.rows)
+          div(
+            classes: row.label == 'Host net'
+                ? 'flex justify-between text-emerald-800 font-black bg-emerald-50 p-1.5 rounded-lg border border-emerald-100 mt-1'
+                : row.label == 'Customer paid'
+                ? 'flex justify-between text-zinc-900 font-black border-t border-zinc-200/50 pt-1.5'
+                : row.value == 'Not recorded'
+                ? 'flex justify-between text-zinc-400'
+                : 'flex justify-between text-zinc-700 font-medium',
+            [
+              span([Component.text(row.label)]),
+              span(
+                classes: row.label == 'Customer paid' ? 'text-indigo-600' : '',
+                [Component.text(row.value)],
+              ),
+            ],
+          ),
+      ],
+    ),
+    p(classes: 'text-[10px] leading-relaxed text-zinc-400', [Component.text(view.footnote)]),
+  ]);
 }
