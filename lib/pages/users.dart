@@ -308,6 +308,8 @@ class UserProfileModel {
   final bool bgChecked;
   final int verificationLevel;
   final String? walletPublicKey;
+  final String? solanaWalletAddress;
+  final String? walletAddress;
   final String? connectedWalletType;
   final String? role;
   final String? photoUrl;
@@ -330,6 +332,8 @@ class UserProfileModel {
     required this.bgChecked,
     required this.verificationLevel,
     this.walletPublicKey,
+    this.solanaWalletAddress,
+    this.walletAddress,
     this.connectedWalletType,
     this.role,
     this.photoUrl,
@@ -353,7 +357,9 @@ class UserProfileModel {
       idVerified: map['idVerified'] ?? false,
       bgChecked: map['bgChecked'] ?? false,
       verificationLevel: map['verificationLevel'] ?? 0,
-      walletPublicKey: map['walletPublicKey'],
+      walletPublicKey: map['walletPublicKey']?.toString(),
+      solanaWalletAddress: map['solanaWalletAddress']?.toString(),
+      walletAddress: map['walletAddress']?.toString(),
       connectedWalletType: map['connectedWalletType'],
       role: map['role'],
       photoUrl: map['photoURL'] ?? map['photoUrl'] ?? map['avatarUrl'] ?? map['avatar'],
@@ -383,6 +389,8 @@ class UserProfileModel {
     bool? bgChecked,
     int? verificationLevel,
     String? walletPublicKey,
+    String? solanaWalletAddress,
+    String? walletAddress,
     String? connectedWalletType,
     String? role,
     String? photoUrl,
@@ -405,6 +413,8 @@ class UserProfileModel {
       bgChecked: bgChecked ?? this.bgChecked,
       verificationLevel: verificationLevel ?? this.verificationLevel,
       walletPublicKey: walletPublicKey ?? this.walletPublicKey,
+      solanaWalletAddress: solanaWalletAddress ?? this.solanaWalletAddress,
+      walletAddress: walletAddress ?? this.walletAddress,
       connectedWalletType: connectedWalletType ?? this.connectedWalletType,
       role: role ?? this.role,
       photoUrl: photoUrl ?? this.photoUrl,

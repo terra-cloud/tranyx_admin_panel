@@ -601,29 +601,85 @@ Future<BatchClaimReport> executeBatchClaims({
   return BatchClaimReport(items);
 }
 
-/// How the withdrawal address compares to the profile wallet. This is a display aid.
-/// [backendAuthorization] is always false: format checks and field comparison do not
-/// authorize a payout, and this portal does not verify the wallet with the backend.
-enum RecipientWalletTrust { missing, invalidFormat, recordedOnly, mismatch, matchesLinkedProfile }
+/// Queued cashout statuses the queue shows as waiting for an agent.
+/// PENDING_REVIEW is what older clients saved. It is claimable.
+const claimableWithdrawalStatuses = {
+  'WAITING_FOR_AGENT',
+  'PENDING_REVIEW',
+  'REQUESTED',
+  'OPEN',
+  'PENDING',
+};
+
+/// Statuses that mean an agent has actually taken the order.
+const activeWithdrawalClaimStatuses = {
+  'AWAITING_AGENT_PAYMENT',
+  'CLAIMED',
+  'IN_PROGRESS',
+};
+
+enum WithdrawalClaimDecision { claim, alreadyMine, claimedByOther, notClaimable }
+
+/// Same canonical form as `functions/src/claim_decision.ts` in the workspace repo.
+String canonicalWithdrawalStatus(String raw) {
+  final compact = raw.trim().toUpperCase().replaceAll(RegExp(r'[\s-]+'), '_');
+  if (compact == 'PENDINGREVIEW') return 'PENDING_REVIEW';
+  if (compact == 'WAITING_AGENT' || compact == 'WAITINGFORAGENT') return 'WAITING_FOR_AGENT';
+  if (compact == 'AWAITING_AGENT' || compact == 'AWAITINGAGENTPAYMENT') return 'AWAITING_AGENT_PAYMENT';
+  return compact;
+}
+
+/// First non-empty of status, p2pStatus, state. A missing status is not treated as waiting.
+String withdrawalStatusFromMap(Map<String, dynamic> map) {
+  for (final key in ['status', 'p2pStatus', 'state']) {
+    final value = map[key];
+    if (value == null) continue;
+    final text = value.toString().trim();
+    if (text.isEmpty || text.toLowerCase() == 'null') continue;
+    return text;
+  }
+  return '';
+}
+
+/// Claimable when the status is still queued. A leftover agentId on a queued status
+/// is not a claim. The block fires only when an in-progress status is held by someone else.
+WithdrawalClaimDecision decideWithdrawalClaim({
+  required String rawStatus,
+  String? agentId,
+  String? callerUid,
+}) {
+  final status = canonicalWithdrawalStatus(rawStatus);
+  final agent = agentId?.trim() ?? '';
+  final caller = callerUid?.trim() ?? '';
+  final heldByOther = agent.isNotEmpty && agent != caller;
+  if (activeWithdrawalClaimStatuses.contains(status)) {
+    if (heldByOther) return WithdrawalClaimDecision.claimedByOther;
+    if (agent.isNotEmpty && agent == caller) return WithdrawalClaimDecision.alreadyMine;
+    return WithdrawalClaimDecision.claim;
+  }
+  if (claimableWithdrawalStatuses.contains(status)) return WithdrawalClaimDecision.claim;
+  return WithdrawalClaimDecision.notClaimable;
+}
+
+/// Where the displayed recipient address came from.
+enum RecipientWalletTrust { missing, invalid, conflict, request, connected }
 
 class RecipientWalletAssessment {
   final RecipientWalletTrust trust;
-  final String? recordedAddress;
-  final String? linkedProfileWallet;
+  final String? address;
   final String? copyableAddress;
-  final bool documentSaysVerified;
+  final bool blocksDisbursement;
   final String message;
 
   const RecipientWalletAssessment({
     required this.trust,
-    required this.recordedAddress,
-    required this.linkedProfileWallet,
+    required this.address,
     required this.copyableAddress,
-    required this.documentSaysVerified,
+    required this.blocksDisbursement,
     required this.message,
   });
 
-  bool get backendAuthorization => false;
+  bool get valid => copyableAddress != null;
 }
 
 bool looksLikeSolanaAddress(String value) => RegExp(r'^[1-9A-HJ-NP-Za-km-z]{32,44}$').hasMatch(value);
@@ -631,81 +687,152 @@ bool looksLikeSolanaAddress(String value) => RegExp(r'^[1-9A-HJ-NP-Za-km-z]{32,4
 String? _nonEmpty(dynamic value) {
   if (value == null) return null;
   final text = value.toString().trim();
-  return text.isEmpty ? null : text;
+  if (text.isEmpty || text.toLowerCase() == 'null') return null;
+  return text;
 }
 
-/// Compares the address stored on the withdrawal (`walletPublicKey`, then `walletAddress`)
-/// with the recipient profile's `walletPublicKey`. The profile value is never substituted
-/// when it differs. A base58 match is not server verification.
+const _requestWalletKeys = [
+  'walletPublicKey',
+  'walletAddress',
+  'solanaWalletAddress',
+  'destinationWallet',
+  'recipientWalletAddress',
+  'recipientSolanaWallet',
+  'payoutWallet',
+  'recipientWallet',
+];
+
+bool withdrawalPaysToSolana(Map<String, dynamic> withdrawal) {
+  final blob = [
+    withdrawal['method'],
+    withdrawal['payoutMethod'],
+    withdrawal['paymentMethod'],
+    withdrawal['originRail'],
+    withdrawal['type'],
+  ].where((value) => value != null).join(' ').toLowerCase();
+  return blob.contains('solana') ||
+      blob.contains('usdt') ||
+      blob.contains('crypto') ||
+      blob.contains('onchain') ||
+      blob.contains('on_chain') ||
+      blob.contains('spl');
+}
+
+/// The user's connected wallet. `walletPublicKey` wins. A different alias is not used in its place.
+/// When `walletPublicKey` is empty, one agreeing alias is used. Disagreeing aliases yield null.
+String? connectedSolanaWallet(Map<String, dynamic>? user) {
+  if (user == null) return null;
+  final linked = _nonEmpty(user['walletPublicKey']);
+  final aliases = <String>[];
+  for (final key in ['solanaWalletAddress', 'walletAddress']) {
+    final value = _nonEmpty(user[key]);
+    if (value != null && !aliases.contains(value)) aliases.add(value);
+  }
+  if (linked != null) {
+    if (aliases.any((alias) => alias != linked)) return null;
+    return linked;
+  }
+  if (aliases.length == 1) return aliases.single;
+  return null;
+}
+
+bool _connectedWalletConflicts(Map<String, dynamic>? user) {
+  if (user == null) return false;
+  final linked = _nonEmpty(user['walletPublicKey']);
+  final aliases = <String>[];
+  for (final key in ['solanaWalletAddress', 'walletAddress']) {
+    final value = _nonEmpty(user[key]);
+    if (value != null && !aliases.contains(value)) aliases.add(value);
+  }
+  if (linked != null) return aliases.any((alias) => alias != linked);
+  return aliases.length > 1;
+}
+
+/// Prefer an address saved on the withdrawal. If the request has none, use the user's
+/// connected wallet. An invalid or conflicting request address is never replaced.
 RecipientWalletAssessment assessRecipientWallet({
   required Map<String, dynamic> withdrawal,
-  String? linkedProfileWallet,
+  Map<String, dynamic>? connectedUser,
 }) {
-  final recorded = _nonEmpty(withdrawal['walletPublicKey']) ?? _nonEmpty(withdrawal['walletAddress']);
-  final linkedRaw = _nonEmpty(linkedProfileWallet);
-  final linked = linkedRaw != null && looksLikeSolanaAddress(linkedRaw) ? linkedRaw : null;
-  final documentSaysVerified =
-      withdrawal['walletVerified'] == true ||
-      withdrawal['payoutWalletVerified'] == true ||
-      withdrawal['destinationWalletVerified'] == true;
-  final flagNote = documentSaysVerified
-      ? ' The withdrawal document has a wallet-verified flag. This screen did not ask the backend to check that flag.'
-      : '';
+  final paysToSolana = withdrawalPaysToSolana(withdrawal);
+  final recorded = <String>[];
+  for (final key in _requestWalletKeys) {
+    final value = _nonEmpty(withdrawal[key]);
+    if (value != null && !recorded.contains(value)) recorded.add(value);
+  }
+  final connected = connectedSolanaWallet(connectedUser);
 
-  if (recorded == null) {
+  if (recorded.length > 1) {
+    return const RecipientWalletAssessment(
+      trust: RecipientWalletTrust.conflict,
+      address: null,
+      copyableAddress: null,
+      blocksDisbursement: true,
+      message:
+          'This withdrawal stores more than one wallet address. No address was substituted. Do not mark the payout disbursed until the request has one valid recipient.',
+    );
+  }
+  if (recorded.length == 1) {
+    final only = recorded.single;
+    if (!looksLikeSolanaAddress(only)) {
+      return RecipientWalletAssessment(
+        trust: RecipientWalletTrust.invalid,
+        address: only,
+        copyableAddress: null,
+        blocksDisbursement: true,
+        message:
+            'The wallet address saved on this withdrawal is not a valid Solana address. It was not replaced with another address. Do not mark the payout disbursed.',
+      );
+    }
+    final differs = connected != null && connected != only;
+    return RecipientWalletAssessment(
+      trust: RecipientWalletTrust.request,
+      address: only,
+      copyableAddress: only,
+      blocksDisbursement: false,
+      message: differs
+          ? 'Saved on the withdrawal request. The connected wallet is different and was not substituted.'
+          : 'Saved on the withdrawal request.',
+    );
+  }
+
+  if (_connectedWalletConflicts(connectedUser)) {
+    return RecipientWalletAssessment(
+      trust: RecipientWalletTrust.conflict,
+      address: null,
+      copyableAddress: null,
+      blocksDisbursement: paysToSolana,
+      message:
+          'The connected wallet fields on this user disagree. No address was substituted. Do not mark a Solana payout disbursed.',
+    );
+  }
+  if (connected == null) {
     return RecipientWalletAssessment(
       trust: RecipientWalletTrust.missing,
-      recordedAddress: null,
-      linkedProfileWallet: linked,
+      address: null,
       copyableAddress: null,
-      documentSaysVerified: documentSaysVerified,
-      message:
-          'No wallet address is recorded on this withdrawal. Do not send funds. This portal cannot authorize a payout wallet.$flagNote',
+      blocksDisbursement: paysToSolana,
+      message: paysToSolana
+          ? 'No Solana wallet is saved on this withdrawal or on the user\'s connected wallet. Do not mark the payout disbursed.'
+          : 'No Solana wallet is saved on this withdrawal or on the user\'s connected wallet.',
     );
   }
-  if (!looksLikeSolanaAddress(recorded)) {
+  if (!looksLikeSolanaAddress(connected)) {
     return RecipientWalletAssessment(
-      trust: RecipientWalletTrust.invalidFormat,
-      recordedAddress: recorded,
-      linkedProfileWallet: linked,
+      trust: RecipientWalletTrust.invalid,
+      address: connected,
       copyableAddress: null,
-      documentSaysVerified: documentSaysVerified,
-      message:
-          'The address on this withdrawal is not a Solana address. It is not a payout destination. Base58 shape is not a security check.$flagNote',
-    );
-  }
-  if (linked == null) {
-    final linkedNote = linkedRaw == null
-        ? 'The recipient profile has no Solana wallet to compare.'
-        : 'The recipient profile wallet is not a Solana address, so it cannot confirm this withdrawal.';
-    return RecipientWalletAssessment(
-      trust: RecipientWalletTrust.recordedOnly,
-      recordedAddress: recorded,
-      linkedProfileWallet: linkedRaw,
-      copyableAddress: null,
-      documentSaysVerified: documentSaysVerified,
-      message:
-          'A Solana-shaped address is stored on the withdrawal. $linkedNote Copy is withheld. This comparison is not backend verification and does not authorize payment.$flagNote',
-    );
-  }
-  if (recorded != linked) {
-    return RecipientWalletAssessment(
-      trust: RecipientWalletTrust.mismatch,
-      recordedAddress: recorded,
-      linkedProfileWallet: linked,
-      copyableAddress: null,
-      documentSaysVerified: documentSaysVerified,
-      message:
-          'The withdrawal address does not match the recipient profile wallet. Do not send. The profile wallet was not substituted. This screen does not verify either address with the backend.$flagNote',
+      blocksDisbursement: paysToSolana,
+      message: paysToSolana
+          ? 'The connected wallet is not a valid Solana address. It was not replaced. Do not mark the payout disbursed.'
+          : 'The connected wallet is not a valid Solana address.',
     );
   }
   return RecipientWalletAssessment(
-    trust: RecipientWalletTrust.matchesLinkedProfile,
-    recordedAddress: recorded,
-    linkedProfileWallet: linked,
-    copyableAddress: recorded,
-    documentSaysVerified: documentSaysVerified,
-    message:
-        'The withdrawal address matches the wallet stored on the recipient profile. That match is not backend verification. Do not treat it as authorization to pay; the server must still confirm the linked payout wallet.$flagNote',
+    trust: RecipientWalletTrust.connected,
+    address: connected,
+    copyableAddress: connected,
+    blocksDisbursement: false,
+    message: 'Taken from the user\'s connected wallet. None was saved on the withdrawal.',
   );
 }
