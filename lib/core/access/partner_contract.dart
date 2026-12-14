@@ -161,6 +161,20 @@ Map<String, dynamic> partnerStatusData({required String action, required String 
 
 Map<String, dynamic> partnerAccountsData() => {'action': 'accounts'};
 
+/// One limited pass that writes areaKey from stored addresses. No password.
+Map<String, dynamic> partnerBackfillAreasData({
+  String? jobsAfter,
+  String? rentalsAfter,
+  String? propertiesAfter,
+}) {
+  return {
+    'action': 'backfillAreas',
+    if (jobsAfter != null && jobsAfter.isNotEmpty) 'jobsAfter': jobsAfter,
+    if (rentalsAfter != null && rentalsAfter.isNotEmpty) 'rentalsAfter': rentalsAfter,
+    if (propertiesAfter != null && propertiesAfter.isNotEmpty) 'propertiesAfter': propertiesAfter,
+  };
+}
+
 Map<String, dynamic> partnerResendVerificationData({required String email}) {
   final staff = email.trim().toLowerCase();
   if (!staff.contains('@')) throw const StaffOpsException('invalid-argument', 'A partner email is required.');
@@ -243,7 +257,7 @@ String partnerFacingError(StaffOpsException error) {
 String reviewKindForDirectory(String directoryKind) {
   return switch (directoryKind) {
     'properties' => 'property',
-    'gigs' => 'job',
+    'jobs' || 'gigs' => 'job',
     'hosts' || 'providers' => 'provider',
     'rentals' => 'rental',
     _ => '',

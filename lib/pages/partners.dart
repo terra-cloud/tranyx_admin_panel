@@ -50,6 +50,7 @@ class _PartnerAdminPageState extends State<PartnerAdminPage> {
   String _termMonths = '36';
   String _fee = '0';
   List<Map<String, String>> _areas = [_blankArea()];
+  Map<String, dynamic> _areaCursor = {};
 
   static Map<String, String> _blankArea() => {'city': '', 'municipality': '', 'province': '', 'region': ''};
 
@@ -69,7 +70,10 @@ class _PartnerAdminPageState extends State<PartnerAdminPage> {
             ),
           ]),
         ]),
-        button(onClick: _busy ? null : () => setState(_openCreate), classes: _primary, [Component.text('Create partner')]),
+        div(classes: 'flex flex-wrap gap-2', [
+          button(onClick: _busy ? null : _recordAreas, classes: _secondary, [Component.text('Record areas from addresses')]),
+          button(onClick: _busy ? null : () => setState(_openCreate), classes: _primary, [Component.text('Create partner')]),
+        ]),
       ]),
       if (_error != null) _banner(_error!, danger: true),
       if (_notice != null) _banner(_notice!, danger: false),
@@ -197,6 +201,22 @@ class _PartnerAdminPageState extends State<PartnerAdminPage> {
         final result = await _call(partnerAdminCallable, partnerAccountsData());
         _partners = _rows(result['partners']);
         _loading = false;
+      });
+
+  Future<void> _recordAreas() => _run(() async {
+        final result = await _call(
+          partnerAdminCallable,
+          partnerBackfillAreasData(
+            jobsAfter: _areaCursor['jobsAfter']?.toString(),
+            rentalsAfter: _areaCursor['rentalsAfter']?.toString(),
+            propertiesAfter: _areaCursor['propertiesAfter']?.toString(),
+          ),
+        );
+        final next = result['next'];
+        _areaCursor = next is Map ? Map<String, dynamic>.from(next) : {};
+        final more = _areaCursor.isNotEmpty ? ' Run it again to scan the next batch.' : '';
+        _notice = 'Scanned ${result['scanned'] ?? 0} listings and recorded an area on ${result['stampedCount'] ?? 0}. '
+            '${result['unmappedCount'] ?? 0} have no city in the address, or only coordinates, so they stay out of every partner area.$more';
       });
 
   Future<void> _save() => _run(() async {
@@ -329,7 +349,7 @@ class _PartnerDeskPageState extends State<PartnerDeskPage> {
     'rentals': 'Vehicle listings',
     'properties': 'Property listings',
     'providers': 'Service providers',
-    'gigs': 'Gig jobs',
+    'jobs': 'Jobs',
     'bookings': 'Bookings',
     'tickets': 'Support tickets',
   };
@@ -383,7 +403,13 @@ class _PartnerDeskPageState extends State<PartnerDeskPage> {
       if (_kind == 'revenue' && _shareTotal.isNotEmpty)
         p(classes: 'text-sm font-black text-zinc-900', [Component.text('Your share $_shareTotal')]),
       if (_kind != 'overview' && _records.isEmpty && !_loading)
-        p(classes: 'text-xs text-zinc-500', [Component.text('No rows in this area.')])
+        p(classes: 'text-xs text-zinc-500', [
+          Component.text(
+            _kind == 'jobs' || _kind == 'rentals' || _kind == 'properties' || _kind == 'bookings'
+                ? 'Nothing in this area. A listing is included only when its address names this city. Coordinates alone stay out of every partner area.'
+                : 'No rows in this area.',
+          ),
+        ])
       else if (_kind != 'overview')
         div(classes: 'flex flex-col gap-2', _records.map(_record).toList()),
     ]);
