@@ -7,6 +7,7 @@ import 'package:jaspr_riverpod/legacy.dart';
 import 'package:riverpod/riverpod.dart';
 import 'package:web/web.dart' as web;
 
+import '../access/portal_role.dart';
 import '../config/firebase_environments.dart';
 
 /// Provider holding the selected active environment.
@@ -61,6 +62,15 @@ final adminAuthUserProvider = StreamProvider<User?>((ref) {
   return auth.userChanges();
 });
 
+Future<bool> _portalUserIsPartner(String uid) async {
+  try {
+    final snap = await FirebaseFirestore.instance.collection('users').doc(uid).get();
+    return portalRoleIsPartner(snap.data()?['role']?.toString());
+  } catch (_) {
+    return false;
+  }
+}
+
 /// Signs the staff member into the selected workspace Firebase app so `staffOps` can send
 /// that project's ID token. Does not write `users` or `p2p_agents` role flags. Those
 /// documents are not authorization. Staff claims have to be set on the server.
@@ -98,8 +108,11 @@ Future<User?> syncEnvAuth(FirebaseApp app, User? adminUser, {String? explicitPas
         }
       } on FirebaseAuthException catch (e) {
         if (e.code == 'user-not-found' || e.code == 'invalid-credential') {
-          // Auto-provision staff account on this environment project!
-          try {
+          final partner = await _portalUserIsPartner(adminUser.uid);
+          if (partner) {
+            print('[EnvAuthSync] Partner ${savedEmail.trim()} is not signed in on ${app.name}. City partner accounts are created in City Partners, not from this sign-in.');
+          } else {
+            try {
             print('[EnvAuthSync] Account not present in ${app.name}. Auto-provisioning staff account...');
             await envAuth.createUserWithEmailAndPassword(
               email: savedEmail.trim(),
@@ -117,6 +130,7 @@ Future<User?> syncEnvAuth(FirebaseApp app, User? adminUser, {String? explicitPas
             }
           } catch (createErr) {
             print('[EnvAuthSync] Auto-provision notice on ${app.name}: $createErr');
+          }
           }
         } else {
           print('[EnvAuthSync] Sign-in notice on ${app.name} (${e.code}): ${e.message}');

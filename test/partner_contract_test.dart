@@ -106,6 +106,11 @@ void main() {
     'resend verification names the email and does not carry a password',
     resend['action'] == 'resendVerification' && resend['email'] == 'partner@example.com' && !resend.containsKey('password') && partnerRevenueData()['action'] == 'revenue',
   );
+  final backfill = partnerBackfillAreasData(jobsAfter: 'jb1');
+  check(
+    'area backfill names the cursor and does not carry a password',
+    backfill['action'] == 'backfillAreas' && backfill['jobsAfter'] == 'jb1' && !backfill.containsKey('password') && reviewKindForDirectory('jobs') == 'job',
+  );
 
   if (failed > 0) {
     print('$failed failed');
