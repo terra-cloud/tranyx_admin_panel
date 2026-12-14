@@ -8,8 +8,6 @@
 // Eight BARMM municipalities have no province; they are grouped as Special Geographic Area (BARMM).
 // This file is a snapshot. The admin panel does not call a PSGC API.
 
-import 'partner_contract.dart';
-
 const String psgcVersion = '2026-Q3';
 const String psgcAsOf = '30 September 2026';
 
@@ -1804,13 +1802,68 @@ List<PsgcPlace> psgcPlacesIn(String province) {
   return out;
 }
 
-/// How many PSGC places share this address-style slug. Province is not part of the slug.
-int psgcSlugCount(String slug) {
-  var count = 0;
+/// Spelling slug. ñ/Ñ fold to n. Sto./Sta. become Santo/Santa. Then non-letters become hyphens.
+String psgcSpellSlug(String? value) {
+  var text = (value ?? '').trim();
+  if (text.isEmpty || text.contains('*****')) return '';
+  text = text.replaceAll('ñ', 'n').replaceAll('Ñ', 'n');
+  text = text.replaceAll(RegExp(r'\bsta\.?\s*', caseSensitive: false), 'Santa ');
+  text = text.replaceAll(RegExp(r'\bsto\.?\s*', caseSensitive: false), 'Santo ');
+  final raw = text.toLowerCase().replaceAll(RegExp(r'[^a-z0-9]+'), '-').replaceAll(RegExp(r'^-|-$'), '');
+  if (raw.length <= 80) return raw;
+  return raw.substring(0, 80).replaceAll(RegExp(r'-+$'), '');
+}
+
+String _cityFormSlug(String slug) {
+  if (slug.startsWith('city-of-') && slug.length > 'city-of-'.length) {
+    return '${slug.substring('city-of-'.length)}-city';
+  }
+  return slug;
+}
+
+String _provinceSlug(String? value) {
+  final slug = _cityFormSlug(psgcSpellSlug(value));
+  if (slug.isEmpty) return '';
+  if (slug == 'ncr' || slug == 'national-capital-region' || slug == 'national-capital-region-ncr' || slug == 'metro-manila') {
+    return 'metro-manila';
+  }
+  for (final name in _psgcProvinces) {
+    if (psgcSpellSlug(name) == slug) return slug;
+  }
+  return '';
+}
+
+class _PlaceHit {
+  final String province;
+  final String place;
+  const _PlaceHit(this.province, this.place);
+}
+
+List<_PlaceHit> _hitsFor(String raw) {
+  final slug = _cityFormSlug(psgcSpellSlug(raw));
+  if (slug.isEmpty) return const [];
+  final hits = <_PlaceHit>[];
   for (final row in _psgcPlaces) {
     final label = row[2] as String;
-    if (slugArea(label) == slug) count++;
+    final place = psgcSpellSlug(label);
+    final city = row[3] == 1;
+    final core = city && place.endsWith('-city') ? place.substring(0, place.length - 5) : place;
+    if (place == slug || core == slug) {
+      hits.add(_PlaceHit(psgcSpellSlug(_psgcProvinces[row[0] as int]), place));
+    }
   }
-  return count;
+  return hits;
+}
+
+/// `province-place`, for example `samar-calbayog-city` or `batangas-san-jose`.
+/// A unique nationwide city can omit the province. An ambiguous name without one returns empty.
+String psgcAreaKey(String? province, String? place) {
+  final hint = _provinceSlug(province);
+  var hits = _hitsFor(place ?? '');
+  if (hint.isNotEmpty) {
+    hits = hits.where((hit) => hit.province == hint).toList();
+  }
+  if (hits.length != 1) return '';
+  return '${hits.first.province}-${hits.first.place}';
 }
 

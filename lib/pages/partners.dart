@@ -138,7 +138,7 @@ class _PartnerAdminPageState extends State<PartnerAdminPage> {
         _field('License fee paid', _fee, (value) => setState(() => _fee = value), type: 'number'),
       ]),
       p(classes: 'text-[11px] text-zinc-500', [
-        Component.text('Pick a province, then a city or municipality. The stored slug is the address-style name, the same areaKey listings use. Province does not split the lock. PSGC $psgcVersion as of $psgcAsOf. Default term is 36 months. Revenue split is partner 30% (3000 bps) and Tranyx 70% (7000 bps).'),
+        Component.text('Pick a province, then a city or municipality. The area key is province plus that place, for example samar-calbayog-city, so San Jose in two provinces stays separate. PSGC $psgcVersion as of $psgcAsOf. Default term is 36 months. Revenue split is partner 30% (3000 bps) and Tranyx 70% (7000 bps).'),
       ]),
       ..._areas.asMap().entries.map((entry) => _areaRow(entry.key, entry.value)),
       div(classes: 'flex flex-wrap gap-2', [
@@ -152,10 +152,9 @@ class _PartnerAdminPageState extends State<PartnerAdminPage> {
 
   Component _areaRow(int index, Map<String, String> area) {
     final label = (area['municipality'] ?? '').trim().isNotEmpty ? area['municipality']! : (area['city'] ?? '');
-    final slug = slugArea(label);
     final province = area['province'] ?? '';
     final region = (area['region'] ?? '').trim();
-    final shared = slug.isEmpty ? 0 : psgcSlugCount(slug);
+    final slug = province.isEmpty || label.isEmpty ? '' : psgcAreaKey(province, label);
     final known = label.isEmpty || province.isEmpty || psgcPlacesIn(province).any((place) => place.label == label);
     return div(classes: 'flex flex-col gap-2 border border-zinc-100 rounded-xl p-3', [
       div(classes: 'grid gap-2 sm:grid-cols-2', [
@@ -181,9 +180,8 @@ class _PartnerAdminPageState extends State<PartnerAdminPage> {
           Component.text(
             slug.isEmpty
                 ? 'Pick a province, then search the city or municipality. Slug appears after that.'
-                : 'Slug $slug${region.isEmpty ? '' : ' · $region'}'
-                    '${shared > 1 ? ' · $shared places in different provinces share this slug' : ''}'
-                    '${known ? '' : ' · Pick this place again from the list so the slug matches listings.'}',
+                : 'Area key $slug${region.isEmpty ? '' : ' · $region'}'
+                    '${known ? '' : ' · Pick this place again from the list so the key matches listings.'}',
           ),
         ]),
         if (_areas.length > 1)
@@ -348,8 +346,8 @@ class _PartnerAdminPageState extends State<PartnerAdminPage> {
         final next = result['next'];
         _areaCursor = next is Map ? Map<String, dynamic>.from(next) : {};
         final more = _areaCursor.isNotEmpty ? ' Run it again to scan the next batch.' : '';
-        _notice = 'Scanned ${result['scanned'] ?? 0} listings and recorded an area on ${result['stampedCount'] ?? 0}. '
-            '${result['unmappedCount'] ?? 0} have no city in the address, or only coordinates, so they stay out of every partner area.$more';
+        _notice = 'Scanned ${result['scanned'] ?? 0} records and restamped ${result['stampedCount'] ?? 0} onto province-place keys. '
+            '${result['unmappedCount'] ?? 0} stayed unmapped (no city, coordinates only, or a name used in more than one province).$more';
       });
 
   Future<void> _save() => _run(() async {
