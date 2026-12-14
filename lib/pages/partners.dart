@@ -126,9 +126,30 @@ class _PartnerAdminPageState extends State<PartnerAdminPage> {
     return div(classes: 'bg-white border border-zinc-200 rounded-2xl p-4 flex flex-col gap-3', [
       h2(classes: 'text-sm font-black', [Component.text(editing ? 'Edit ${_editingId!}' : 'New partner')]),
       if (!editing) ...[
-        _field('Email', _email, (value) => setState(() => _email = value), type: 'email'),
-        _field('Initial password', _password, (value) => setState(() => _password = value), type: 'password'),
-        _field('Confirm password', _confirm, (value) => setState(() => _confirm = value), type: 'password'),
+        _field(
+          'Email',
+          _email,
+          (value) => setState(() => _email = value),
+          type: 'email',
+          name: 'partner-new-account',
+          autocomplete: 'off',
+        ),
+        _field(
+          'Initial password',
+          _password,
+          (value) => setState(() => _password = value),
+          type: 'password',
+          name: 'partner-new-password',
+          autocomplete: 'new-password',
+        ),
+        _field(
+          'Confirm password',
+          _confirm,
+          (value) => setState(() => _confirm = value),
+          type: 'password',
+          name: 'partner-new-password-confirm',
+          autocomplete: 'new-password',
+        ),
       ],
       _field('License start', _licenseStart, (value) => setState(() => _licenseStart = value), type: 'date'),
       div(classes: 'grid gap-3 sm:grid-cols-2', [
@@ -190,8 +211,22 @@ class _PartnerAdminPageState extends State<PartnerAdminPage> {
       ]),
       if (_resetEmail == id)
         div(classes: 'grid gap-2 sm:grid-cols-2', [
-          _field('New password', _resetPassword, (value) => setState(() => _resetPassword = value), type: 'password'),
-          _field('Confirm new password', _resetConfirm, (value) => setState(() => _resetConfirm = value), type: 'password'),
+          _field(
+            'New password',
+            _resetPassword,
+            (value) => setState(() => _resetPassword = value),
+            type: 'password',
+            name: 'partner-reset-password',
+            autocomplete: 'new-password',
+          ),
+          _field(
+            'Confirm new password',
+            _resetConfirm,
+            (value) => setState(() => _resetConfirm = value),
+            type: 'password',
+            name: 'partner-reset-password-confirm',
+            autocomplete: 'new-password',
+          ),
           button(classes: _primary, onClick: _busy ? null : () => _resetPartnerPassword('${row['email'] ?? ''}'), [Component.text('Save password')]),
         ]),
     ]);
@@ -517,13 +552,26 @@ List<Map<String, dynamic>> _rows(dynamic raw) {
   return raw.whereType<Map>().map((row) => row.cast<String, dynamic>()).toList();
 }
 
-Component _field(String caption, String value, void Function(String value) onValue, {String type = 'text', String? placeholder}) {
+Component _field(
+  String caption,
+  String value,
+  void Function(String value) onValue, {
+  String type = 'text',
+  String? placeholder,
+  String? name,
+  String? autocomplete,
+}) {
   return label(classes: 'flex flex-col gap-1 text-[10px] font-bold uppercase tracking-wider text-zinc-400', [
     Component.text(caption),
     input(
       value: value,
       classes: 'bg-white border border-zinc-200 rounded-xl px-3 py-2 text-xs text-zinc-800 normal-case font-medium',
-      attributes: {'type': type, 'placeholder': ?placeholder},
+      attributes: {
+        'type': type,
+        'placeholder': ?placeholder,
+        'name': ?name,
+        'autocomplete': ?autocomplete,
+      },
       onInput: (dynamic next) => onValue((next as String?) ?? ''),
     ),
   ]);

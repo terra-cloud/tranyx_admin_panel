@@ -111,6 +111,18 @@ void main() {
     'area backfill names the cursor and does not carry a password',
     backfill['action'] == 'backfillAreas' && backfill['jobsAfter'] == 'jb1' && !backfill.containsKey('password') && reviewKindForDirectory('jobs') == 'job',
   );
+  final partnersPage = File('lib/pages/partners.dart').readAsStringSync();
+  check(
+    'create partner fields are not the login autofill group',
+    partnersPage.contains("name: 'partner-new-account'") &&
+        partnersPage.contains("autocomplete: 'off'") &&
+        partnersPage.contains("name: 'partner-new-password'") &&
+        partnersPage.contains("autocomplete: 'new-password'") &&
+        partnersPage.contains("name: 'partner-reset-password'") &&
+        !partnersPage.contains("createUserWithEmailAndPassword") &&
+        !partnersPage.contains('updatePassword') &&
+        !partnersPage.contains('updateEmail'),
+  );
 
   if (failed > 0) {
     print('$failed failed');
