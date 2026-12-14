@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:tranyx_admin_portal/core/access/partner_contract.dart';
+import 'package:tranyx_admin_portal/core/access/psgc_areas.dart';
 import 'package:tranyx_admin_portal/core/access/portal_role.dart';
 import 'package:tranyx_admin_portal/core/services/staff_ops_errors.dart';
 
@@ -111,6 +112,20 @@ void main() {
     'area backfill names the cursor and does not carry a password',
     backfill['action'] == 'backfillAreas' && backfill['jobsAfter'] == 'jb1' && !backfill.containsKey('password') && reviewKindForDirectory('jobs') == 'job',
   );
+
+  check('PSGC snapshot is the Q3 2026 city and municipality list', psgcVersion == '2026-Q3' && psgcAsOf == '30 September 2026' && psgcPlaceCount == 1642);
+  check(
+    'City of Calbayog is stored as the listing slug calbayog-city',
+    psgcAddressLabel('City of Calbayog') == 'Calbayog City' && slugArea(psgcAddressLabel('City of Calbayog')) == 'calbayog-city',
+  );
+  check('Quezon City is already in address form', psgcAddressLabel('Quezon City') == 'Quezon City' && slugArea('Quezon City') == 'quezon-city');
+  check(
+    'Metro Manila includes Manila City and Pateros',
+    psgcPlacesIn('Metro Manila').any((place) => place.label == 'Manila City' && place.city) &&
+        psgcPlacesIn('Metro Manila').any((place) => place.label == 'Pateros' && !place.city),
+  );
+  check('San Jose is one slug across provinces', psgcSlugCount(slugArea('San Jose')) > 1 && slugArea('San Jose') == 'san-jose');
+  check('ñ is not a letter in the listing slug', slugArea('Peñablanca') == 'pe-ablanca' && slugArea(psgcAddressLabel('City of Las Piñas')) == 'las-pi-as-city');
 
   if (failed > 0) {
     print('$failed failed');
