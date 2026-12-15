@@ -4,6 +4,7 @@ import 'package:jaspr/jaspr.dart';
 import 'package:jaspr_riverpod/jaspr_riverpod.dart';
 
 import '../core/access/partner_contract.dart';
+import '../core/access/psgc_areas.dart';
 import '../core/services/mailtrap_email_service.dart';
 import '../core/access/portal_role.dart';
 import '../core/providers/environment_provider.dart';
@@ -50,6 +51,7 @@ class _PartnerAdminPageState extends State<PartnerAdminPage> {
   String _termMonths = '36';
   String _fee = '0';
   List<Map<String, String>> _areas = [_blankArea()];
+  String? _openAreaPicker;
   Map<String, dynamic> _areaCursor = {};
 
   static Map<String, String> _blankArea() => {'city': '', 'municipality': '', 'province': '', 'region': ''};
@@ -157,7 +159,7 @@ class _PartnerAdminPageState extends State<PartnerAdminPage> {
         _field('License fee paid', _fee, (value) => setState(() => _fee = value), type: 'number'),
       ]),
       p(classes: 'text-[11px] text-zinc-500', [
-        Component.text('The area slug uses the municipality, otherwise the city. Province does not split the lock. Default term is 36 months. Revenue split is partner 30% (3000 bps) and Tranyx 70% (7000 bps).'),
+        Component.text('Pick a province, then a city or municipality. The area key is province plus that place, for example samar-calbayog-city, so San Jose in two provinces stays separate. PSGC $psgcVersion as of $psgcAsOf. Default term is 36 months. Revenue split is partner 30% (3000 bps) and Tranyx 70% (7000 bps).'),
       ]),
       ..._areas.asMap().entries.map((entry) => _areaRow(entry.key, entry.value)),
       div(classes: 'flex flex-wrap gap-2', [
@@ -170,17 +172,146 @@ class _PartnerAdminPageState extends State<PartnerAdminPage> {
   }
 
   Component _areaRow(int index, Map<String, String> area) {
-    final slug = slugArea(area['municipality']!.trim().isNotEmpty ? area['municipality'] : area['city']);
-    return div(classes: 'grid gap-2 sm:grid-cols-4 border border-zinc-100 rounded-xl p-3', [
-      _field('City', area['city']!, (value) => setState(() => _areas[index]['city'] = value)),
-      _field('Municipality', area['municipality']!, (value) => setState(() => _areas[index]['municipality'] = value)),
-      _field('Province', area['province']!, (value) => setState(() => _areas[index]['province'] = value)),
-      _field('Region', area['region']!, (value) => setState(() => _areas[index]['region'] = value)),
-      span(classes: 'text-[11px] text-zinc-500 sm:col-span-3', [
-        Component.text(slug.isEmpty ? 'Slug appears when a city or municipality is entered.' : 'Slug $slug'),
+    final label = (area['municipality'] ?? '').trim().isNotEmpty ? area['municipality']! : (area['city'] ?? '');
+    final province = area['province'] ?? '';
+    final region = (area['region'] ?? '').trim();
+    final slug = province.isEmpty || label.isEmpty ? '' : psgcAreaKey(province, label);
+    final known = label.isEmpty || province.isEmpty || psgcPlacesIn(province).any((place) => place.label == label);
+    return div(classes: 'flex flex-col gap-2 border border-zinc-100 rounded-xl p-3', [
+      div(classes: 'grid gap-2 sm:grid-cols-2', [
+        _areaSearch(
+          index: index,
+          kind: 'province',
+          caption: 'Province',
+          selected: province,
+          options: _areaOptions(index, 'province'),
+          onPick: (value) => _pickProvince(index, value),
+        ),
+        _areaSearch(
+          index: index,
+          kind: 'place',
+          caption: 'City or municipality',
+          selected: label,
+          options: province.isEmpty ? const [] : _areaOptions(index, 'place'),
+          onPick: (value) => _pickPlace(index, value),
+        ),
       ]),
-      if (_areas.length > 1)
-        button(classes: _secondary, onClick: () => setState(() => _areas = [..._areas]..removeAt(index)), [Component.text('Remove area')]),
+      div(classes: 'flex flex-wrap items-center justify-between gap-2', [
+        span(classes: 'text-[11px] text-zinc-500', [
+          Component.text(
+            slug.isEmpty
+                ? 'Pick a province, then search the city or municipality. Slug appears after that.'
+                : 'Area key $slug${region.isEmpty ? '' : ' · $region'}'
+                    '${known ? '' : ' · Pick this place again from the list so the key matches listings.'}',
+          ),
+        ]),
+        if (_areas.length > 1)
+          button(classes: _secondary, onClick: () => setState(() => _areas = [..._areas]..removeAt(index)), [Component.text('Remove area')]),
+      ]),
+    ]);
+  }
+
+  List<String> _areaOptions(int index, String kind) {
+    final key = '$index:$kind';
+    final query = (_openAreaPicker == key ? (_areas[index]['query'] ?? '') : '').trim().toLowerCase();
+    final source = kind == 'province'
+        ? psgcProvinces
+        : psgcPlacesIn(_areas[index]['province'] ?? '').map((place) => place.label);
+    final matches = <String>[];
+    for (final name in source) {
+      if (query.isEmpty || name.toLowerCase().contains(query)) matches.add(name);
+      if (matches.length == 20) break;
+    }
+    return matches;
+  }
+
+  void _pickProvince(int index, String province) {
+    setState(() {
+      _areas[index]['province'] = province;
+      _areas[index]['region'] = '';
+      _areas[index]['city'] = '';
+      _areas[index]['municipality'] = '';
+      _areas[index]['query'] = '';
+      _openAreaPicker = null;
+      final sample = psgcPlacesIn(province);
+      if (sample.isNotEmpty) _areas[index]['region'] = sample.first.region;
+    });
+  }
+
+  void _pickPlace(int index, String label) {
+    final province = _areas[index]['province'] ?? '';
+    PsgcPlace? place;
+    for (final candidate in psgcPlacesIn(province)) {
+      if (candidate.label == label) {
+        place = candidate;
+        break;
+      }
+    }
+    if (place == null) return;
+    setState(() {
+      _areas[index]['city'] = place!.label;
+      _areas[index]['municipality'] = '';
+      _areas[index]['province'] = place.province;
+      _areas[index]['region'] = place.region;
+      _areas[index]['query'] = '';
+      _openAreaPicker = null;
+    });
+  }
+
+  Component _areaSearch({
+    required int index,
+    required String kind,
+    required String caption,
+    required String selected,
+    required List<String> options,
+    required void Function(String value) onPick,
+  }) {
+    final key = '$index:$kind';
+    final open = _openAreaPicker == key;
+    final shown = open ? (_areas[index]['query'] ?? '') : selected;
+    return div(classes: 'relative flex flex-col gap-1', [
+      label(classes: 'text-[10px] font-bold uppercase tracking-wider text-zinc-400', [Component.text(caption)]),
+      input(
+        value: shown,
+        classes: 'bg-white border border-zinc-200 rounded-xl px-3 py-2 text-xs text-zinc-800 normal-case font-medium',
+        attributes: {
+          'type': 'text',
+          'name': 'partner-area-$kind-$index',
+          'autocomplete': 'off',
+          'placeholder': kind == 'province' ? 'Search provinces' : 'Search cities and municipalities',
+        },
+        events: {
+          'focus': (event) {
+            setState(() {
+              _openAreaPicker = key;
+              _areas[index]['query'] = '';
+            });
+          },
+        },
+        onInput: (dynamic next) {
+          setState(() {
+            _openAreaPicker = key;
+            _areas[index]['query'] = (next as String?) ?? '';
+          });
+        },
+      ),
+      if (open)
+        div(classes: 'absolute z-20 top-full mt-1 w-full max-h-48 overflow-y-auto bg-white border border-zinc-200 rounded-xl shadow-lg', [
+          if (options.isEmpty)
+            div(classes: 'px-3 py-2 text-[11px] text-zinc-400', [Component.text('No matches')])
+          else
+            for (final name in options)
+              button(
+                classes: 'block w-full text-left px-3 py-2 text-xs text-zinc-800 hover:bg-zinc-50 border-0 bg-transparent cursor-pointer',
+                events: {
+                  'mousedown': (event) {
+                    event.preventDefault();
+                    onPick(name);
+                  },
+                },
+                [Component.text(name)],
+              ),
+        ]),
     ]);
   }
 
@@ -250,8 +381,8 @@ class _PartnerAdminPageState extends State<PartnerAdminPage> {
         final next = result['next'];
         _areaCursor = next is Map ? Map<String, dynamic>.from(next) : {};
         final more = _areaCursor.isNotEmpty ? ' Run it again to scan the next batch.' : '';
-        _notice = 'Scanned ${result['scanned'] ?? 0} listings and recorded an area on ${result['stampedCount'] ?? 0}. '
-            '${result['unmappedCount'] ?? 0} have no city in the address, or only coordinates, so they stay out of every partner area.$more';
+        _notice = 'Scanned ${result['scanned'] ?? 0} records and restamped ${result['stampedCount'] ?? 0} onto province-place keys. '
+            '${result['unmappedCount'] ?? 0} stayed unmapped (no city, coordinates only, or a name used in more than one province).$more';
       });
 
   Future<void> _save() => _run(() async {

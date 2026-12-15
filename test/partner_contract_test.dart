@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:tranyx_admin_portal/core/access/partner_contract.dart';
+import 'package:tranyx_admin_portal/core/access/psgc_areas.dart';
 import 'package:tranyx_admin_portal/core/access/portal_role.dart';
 import 'package:tranyx_admin_portal/core/services/staff_ops_errors.dart';
 
@@ -13,13 +14,13 @@ void main() {
     if (!ok) failed++;
   }
 
-  check('calbayog and calbayog city are different slugs', slugArea('Calbayog') == 'calbayog' && slugArea('Calbayog City') == 'calbayog-city');
+  check('calbayog and calbayog city are different spellings of one key', slugArea('Calbayog') == 'calbayog' && slugArea('Calbayog City') == 'calbayog-city' && psgcAreaKey('Samar', 'Calbayog') == 'samar-calbayog-city' && psgcAreaKey('', 'City of Calbayog') == 'samar-calbayog-city');
 
   StaffOpsException? duplicate;
   try {
     partnerAreas([
       {'city': 'Calbayog', 'municipality': '', 'province': 'Samar', 'region': ''},
-      {'city': 'Calbayog', 'municipality': '', 'province': 'Leyte', 'region': ''},
+      {'city': 'Calbayog City', 'municipality': '', 'province': 'Samar', 'region': ''},
     ]);
   } on StaffOpsException catch (error) {
     duplicate = error;
@@ -60,8 +61,8 @@ void main() {
   }
   check('a weak password is refused before it is sent', weak != null && !weak.message.contains('short'));
 
-  final directory = partnerDirectoryData(areaKey: 'Calbayog', kind: 'hosts');
-  check('directory sends the area slug', directory['areaKey'] == 'calbayog' && directory['kind'] == 'hosts');
+  final directory = partnerDirectoryData(areaKey: 'samar-calbayog-city', kind: 'hosts');
+  check('directory sends the area key', directory['areaKey'] == 'samar-calbayog-city' && directory['kind'] == 'hosts');
   check(
     'review is approve, verify, or flag and not a user suspension',
     partnerReviewData(kind: 'rental', id: 'r1', decision: 'verified')['decision'] == 'verified' &&
@@ -122,6 +123,29 @@ void main() {
         !partnersPage.contains("createUserWithEmailAndPassword") &&
         !partnersPage.contains('updatePassword') &&
         !partnersPage.contains('updateEmail'),
+  );
+
+  check('PSGC snapshot is the Q3 2026 city and municipality list', psgcVersion == '2026-Q3' && psgcAsOf == '30 September 2026' && psgcPlaceCount == 1642);
+  check(
+    'City of Calbayog is stored as the listing slug calbayog-city',
+    psgcAddressLabel('City of Calbayog') == 'Calbayog City' && slugArea(psgcAddressLabel('City of Calbayog')) == 'calbayog-city',
+  );
+  check('Quezon City is already in address form', psgcAddressLabel('Quezon City') == 'Quezon City' && slugArea('Quezon City') == 'quezon-city');
+  check(
+    'Metro Manila includes Manila City and Pateros',
+    psgcPlacesIn('Metro Manila').any((place) => place.label == 'Manila City' && place.city) &&
+        psgcPlacesIn('Metro Manila').any((place) => place.label == 'Pateros' && !place.city),
+  );
+  check('San Jose in two provinces is two keys', psgcAreaKey('Batangas', 'San Jose') != psgcAreaKey('Antique', 'San Jose') && psgcAreaKey('Batangas', 'San Jose') == 'batangas-san-jose');
+  check(
+    'spelling variants share a province key',
+    slugArea('Peñablanca') == 'penablanca' &&
+        slugArea('Sto. Tomas') == 'santo-tomas' &&
+        slugArea('Sta. Cruz') == 'santa-cruz' &&
+        psgcAreaKey('', 'Penablanca') == 'cagayan-penablanca' &&
+        psgcAreaKey('', 'Manila') == 'metro-manila-manila-city' &&
+        psgcAreaKey('Batangas', 'San Jose') == 'batangas-san-jose' &&
+        psgcAreaKey('', 'San Jose').isEmpty,
   );
 
   if (failed > 0) {

@@ -1,4 +1,5 @@
 import '../services/staff_ops_errors.dart';
+import 'psgc_areas.dart';
 
 /// Phase 1 city-partner contract (TRAD-15 sections 1, 2, and 7).
 ///
@@ -25,9 +26,15 @@ const Set<String> partnerDirectoryKinds = {
 
 const Set<String> partnerReviewKinds = {'rental', 'property', 'job', 'provider'};
 
-/// Same slug as `slugArea` in workspace `functions/src/partner.ts`.
+/// Same spelling slug as `slugArea` in workspace `functions/src/partner.ts`.
+/// ñ/Ñ fold to n. Sto./Sta. become Santo/Santa before other letters are stripped.
 String slugArea(String? value) {
-  final raw = (value ?? '').trim().toLowerCase().replaceAll(RegExp(r'[^a-z0-9]+'), '-').replaceAll(RegExp(r'^-|-$'), '');
+  var text = (value ?? '').trim();
+  if (text.isEmpty) return '';
+  text = text.replaceAll('ñ', 'n').replaceAll('Ñ', 'n');
+  text = text.replaceAll(RegExp(r'\bsta\.?\s*', caseSensitive: false), 'Santa ');
+  text = text.replaceAll(RegExp(r'\bsto\.?\s*', caseSensitive: false), 'Santo ');
+  final raw = text.toLowerCase().replaceAll(RegExp(r'[^a-z0-9]+'), '-').replaceAll(RegExp(r'^-|-$'), '');
   if (raw.length <= 80) return raw;
   return raw.substring(0, 80).replaceAll(RegExp(r'-+$'), '');
 }
@@ -36,9 +43,9 @@ Map<String, dynamic> _areaMap(Map<String, String> row) {
   final city = (row['city'] ?? '').trim();
   final municipality = (row['municipality'] ?? '').trim();
   final name = municipality.isNotEmpty ? municipality : city;
-  final key = slugArea(name);
+  final key = psgcAreaKey(row['province'], name);
   if (key.isEmpty || !RegExp(r'^[a-z0-9](?:[a-z0-9-]{0,78}[a-z0-9])?$').hasMatch(key)) {
-    throw const StaffOpsException('invalid-argument', 'Each area needs a city or municipality.');
+    throw const StaffOpsException('invalid-argument', 'Pick a province and a city or municipality. A name used in several provinces needs its province.');
   }
   return {
     'city': city.isNotEmpty ? city : municipality,
@@ -59,7 +66,7 @@ List<Map<String, dynamic>> partnerAreas(List<Map<String, String>> rows) {
     throw const StaffOpsException('invalid-argument', 'Assign one to ten areas.');
   }
   final areas = filled.map(_areaMap).toList();
-  final keys = areas.map((area) => slugArea((area['municipality'] ?? area['city']).toString())).toList();
+  final keys = areas.map((area) => psgcAreaKey((area['province'] ?? '').toString(), ((area['municipality'] ?? area['city']) ?? '').toString())).toList();
   if (keys.toSet().length != keys.length) {
     throw const StaffOpsException(
       'already-exists',
