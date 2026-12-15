@@ -1,12 +1,9 @@
-import 'dart:convert';
-import 'dart:js_interop';
-
 import 'package:jaspr/dom.dart';
 import 'package:jaspr/jaspr.dart';
 import 'package:jaspr_riverpod/jaspr_riverpod.dart';
-import 'package:web/web.dart' as web;
 
 import '../core/access/psgc_areas.dart';
+import '../core/access/psgc_barangays.dart';
 import '../core/providers/environment_provider.dart';
 
 /// Province, city, and barangay for a listing. Writes codes only, never the street or pin.
@@ -44,31 +41,27 @@ class _ListingAreaEditorState extends State<ListingAreaEditor> {
         if (_city.isNotEmpty) break;
       }
       _barangay = '${component.raw['barangayCode'] ?? ''}'.trim();
-      Future.microtask(() => _loadBarangays(code));
+      final provinceCode = psgcProvinceCodeForCity(code);
+      Future.microtask(() async {
+        await psgcEnsureProvinceBarangays(provinceCode);
+        if (!mounted) return;
+        setState(() => _barangays = psgcCachedBarangays(provinceCode, code));
+      });
     }
   }
 
-  Future<void> _loadBarangays(String cityCode) async {
-    if (!RegExp(r'^\d{9,10}$').hasMatch(cityCode)) {
-      setState(() => _barangays = []);
-      return;
-    }
-    try {
-      final resp = await web.window.fetch('/psgc/b/$cityCode.json'.toJS).toDart;
-      if (resp.status != 200) return;
-      final decoded = jsonDecode((await resp.text().toDart).toDart);
-      final rows = <Map<String, String>>[];
-      if (decoded is List) {
-        for (final item in decoded) {
-          if (item is! Map) continue;
-          final code = '${item['c'] ?? ''}'.trim();
-          final name = '${item['n'] ?? ''}'.trim();
-          if (code.isEmpty || name.isEmpty) continue;
-          rows.add({'c': code, 'n': name});
-        }
-      }
-      if (mounted) setState(() => _barangays = rows);
-    } catch (_) {}
+  String _provinceFile(String provinceName) {
+    final places = psgcPlacesIn(provinceName);
+    if (places.isEmpty) return '';
+    return psgcProvinceCodeForCity(psgcAreaKey(provinceName, places.first.label));
+  }
+
+  Future<void> _useProvince(String provinceName) async {
+    final provinceCode = _provinceFile(provinceName);
+    await psgcEnsureProvinceBarangays(provinceCode);
+    if (!mounted || _province != provinceName) return;
+    final cityCode = psgcAreaKey(provinceName, _city);
+    setState(() => _barangays = psgcCachedBarangays(provinceCode, cityCode));
   }
 
   Future<void> _save() async {
@@ -111,6 +104,7 @@ class _ListingAreaEditorState extends State<ListingAreaEditor> {
             _barangay = '';
             _barangays = [];
           });
+          _useProvince(name);
         },
         [
           option(value: '', selected: _province.isEmpty, [Component.text('Province')]),
@@ -126,8 +120,8 @@ class _ListingAreaEditorState extends State<ListingAreaEditor> {
           setState(() {
             _city = label;
             _barangay = '';
+            _barangays = psgcCachedBarangays(_provinceFile(_province), code);
           });
-          _loadBarangays(code);
         },
         [
           option(value: '', selected: _city.isEmpty, [Component.text('City or municipality')]),

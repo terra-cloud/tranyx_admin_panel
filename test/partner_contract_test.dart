@@ -147,6 +147,16 @@ void main() {
         psgcAreaKey('Batangas', 'San Jose') == '0401022000' &&
         psgcAreaKey('', 'San Jose').isEmpty,
   );
+  check('Samar and the BARMM special area have province file codes', psgcProvinceCodeForCity('0806003000') == '0806000000' && psgcProvinceCodeForCity('1999901000') == '1999900000');
+  final provinceDir = Directory('web/psgc/b');
+  final provinceFiles = provinceDir.existsSync() ? provinceDir.listSync().whereType<File>().where((file) => file.path.endsWith('.json')).length : 0;
+  final samar = File('web/psgc/b/0806000000.json');
+  final samarCities = samar.existsSync() ? jsonDecode(samar.readAsStringSync()) : null;
+  final calbayog = samarCities is Map ? samarCities['0806003000'] : null;
+  check(
+    'barangays are one file per province, keyed by city',
+    provinceFiles == 84 && !File('web/psgc/b/0806003000.json').existsSync() && calbayog is List && calbayog.isNotEmpty && calbayog.first['n'] == 'Acedillo',
+  );
 
   if (failed > 0) {
     print('$failed failed');

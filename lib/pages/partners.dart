@@ -1,14 +1,11 @@
-import 'dart:convert';
-import 'dart:js_interop';
-
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:jaspr/dom.dart';
 import 'package:jaspr/jaspr.dart';
 import 'package:jaspr_riverpod/jaspr_riverpod.dart';
-import 'package:web/web.dart' as web;
 
 import '../core/access/partner_contract.dart';
 import '../core/access/psgc_areas.dart';
+import '../core/access/psgc_barangays.dart';
 import '../core/services/mailtrap_email_service.dart';
 import '../core/access/portal_role.dart';
 import '../core/providers/environment_provider.dart';
@@ -572,9 +569,8 @@ class _PartnerDeskPageState extends State<PartnerDeskPage> {
                 setState(() {
                   _areaKey = city.code;
                   _barangayCode = '';
-                  _barangays = [];
+                  _barangays = psgcCachedBarangays(psgcProvinceCodeForCity(city.code), city.code);
                 });
-                _loadBarangays(city.code);
               },
               [Component.text(city.label)],
             ),
@@ -664,25 +660,15 @@ class _PartnerDeskPageState extends State<PartnerDeskPage> {
     return out;
   }
 
-  Future<void> _loadBarangays(String cityCode) async {
-    if (!RegExp(r'^\d{9,10}$').hasMatch(cityCode)) return;
-    try {
-      final resp = await web.window.fetch('/psgc/b/$cityCode.json'.toJS).toDart;
-      if (resp.status != 200) return;
-      final decoded = jsonDecode((await resp.text().toDart).toDart);
-      final rows = <Map<String, String>>[];
-      if (decoded is List) {
-        for (final item in decoded) {
-          if (item is! Map) continue;
-          final code = '${item['c'] ?? ''}'.trim();
-          final name = '${item['n'] ?? ''}'.trim();
-          if (code.isEmpty || name.isEmpty) continue;
-          rows.add({'c': code, 'n': name});
-        }
-      }
-      if (!mounted || _areaKey != cityCode) return;
-      setState(() => _barangays = rows);
-    } catch (_) {}
+  Future<void> _loadPartnerProvinces() async {
+    final provinces = <String>{};
+    for (final city in _deskCities()) {
+      final province = psgcProvinceCodeForCity(city.code);
+      if (province.isNotEmpty) provinces.add(province);
+    }
+    await Future.wait(provinces.map(psgcEnsureProvinceBarangays));
+    if (!mounted) return;
+    setState(() => _barangays = psgcCachedBarangays(psgcProvinceCodeForCity(_areaKey), _areaKey));
   }
 
   Future<void> _loadProfile() => _run(() async {
@@ -692,7 +678,7 @@ class _PartnerDeskPageState extends State<PartnerDeskPage> {
           if (cities.isNotEmpty) _areaKey = cities.first.code;
         }
         _loading = false;
-        if (_areaKey.isNotEmpty) await _loadBarangays(_areaKey);
+        await _loadPartnerProvinces();
       });
 
   Future<void> _loadList() => _run(() async {
