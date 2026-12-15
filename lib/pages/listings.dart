@@ -6,6 +6,7 @@ import 'package:jaspr_riverpod/jaspr_riverpod.dart';
 import 'package:riverpod/legacy.dart';
 
 import '../core/providers/environment_provider.dart';
+import 'listing_area_editor.dart';
 
 // Navigation tab: 'services', 'vehicles', 'properties'
 final listingsTabProvider = StateProvider<String>((ref) => 'services');
@@ -442,6 +443,15 @@ class _ListingsPageState extends State<ListingsPage> {
                       ]),
                     ]),
                   ]),
+                  ListingAreaEditor(
+                    collection: activeTab == 'vehicles'
+                        ? 'rentals'
+                        : activeTab == 'properties'
+                        ? 'properties'
+                        : 'jobs',
+                    id: _detailsModalItem!.id,
+                    raw: _detailsModalItem!.rawData,
+                  ),
 
                   // Uploaded Media Images
                   () {

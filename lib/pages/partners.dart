@@ -5,6 +5,7 @@ import 'package:jaspr_riverpod/jaspr_riverpod.dart';
 
 import '../core/access/partner_contract.dart';
 import '../core/access/psgc_areas.dart';
+import '../core/access/psgc_barangays.dart';
 import '../core/services/mailtrap_email_service.dart';
 import '../core/access/portal_role.dart';
 import '../core/providers/environment_provider.dart';
@@ -201,7 +202,7 @@ class _PartnerAdminPageState extends State<PartnerAdminPage> {
           Component.text(
             slug.isEmpty
                 ? 'Pick a province, then search the city or municipality. Slug appears after that.'
-                : 'Area key $slug${region.isEmpty ? '' : ' · $region'}'
+                : 'City code $slug${region.isEmpty ? '' : ' · $region'}'
                     '${known ? '' : ' · Pick this place again from the list so the key matches listings.'}',
           ),
         ]),
@@ -503,6 +504,8 @@ class _PartnerDeskPageState extends State<PartnerDeskPage> {
   String? _error;
   String _kind = 'overview';
   String _areaKey = '';
+  String _barangayCode = '';
+  List<Map<String, String>> _barangays = [];
   String _flagReason = '';
   Map<String, dynamic> _profile = {};
   List<Map<String, dynamic>> _records = [];
@@ -532,8 +535,11 @@ class _PartnerDeskPageState extends State<PartnerDeskPage> {
         p(classes: 'text-sm text-zinc-700', [Component.text(_error ?? 'Enable 2FA before opening this area.')]),
       ]);
     }
-    final keys = _profile['areaKeys'];
-    final areas = keys is List ? keys.map((key) => '$key').where((key) => key.isNotEmpty).toList() : <String>[];
+    final cities = _deskCities();
+    final showBarangay = _kind == 'jobs' || _kind == 'rentals' || _kind == 'properties' || _kind == 'bookings';
+    final visible = _barangayCode.isEmpty
+        ? _records
+        : _records.where((row) => '${row['barangayCode'] ?? ''}' == _barangayCode).toList();
     return div(classes: 'p-4 sm:p-8 flex flex-col gap-4 max-w-5xl', [
       h1(classes: 'text-lg font-black text-zinc-900', [Component.text('Your area')]),
       if (_profile['mfaEnrolled'] != true)
@@ -554,21 +560,41 @@ class _PartnerDeskPageState extends State<PartnerDeskPage> {
         _tab('Overview', 'overview'),
         for (final entry in _lists.entries) _tab(entry.value, entry.key),
       ]),
-      if (areas.isNotEmpty && _kind != 'overview' && _kind != 'revenue')
+      if (cities.isNotEmpty && _kind != 'overview' && _kind != 'revenue')
         div(classes: 'flex flex-wrap gap-2', [
-          for (final key in areas)
+          for (final city in cities)
             button(
-              classes: key == _areaKey ? _primary : _secondary,
-              onClick: () => setState(() => _areaKey = key),
-              [Component.text(key)],
+              classes: city.code == _areaKey ? _primary : _secondary,
+              onClick: () {
+                setState(() {
+                  _areaKey = city.code;
+                  _barangayCode = '';
+                  _barangays = psgcCachedBarangays(psgcProvinceCodeForCity(city.code), city.code);
+                });
+              },
+              [Component.text(city.label)],
             ),
           button(classes: _primary, onClick: _busy ? null : _loadList, [Component.text('Load')]),
         ]),
+      if (showBarangay && _barangays.isNotEmpty)
+        select(
+          classes: 'max-w-xs px-3 py-2 rounded-xl border border-zinc-200 text-xs',
+          onChange: (value) => setState(() => _barangayCode = value.isEmpty ? '' : value.first),
+          [
+            option(value: '', selected: _barangayCode.isEmpty, [Component.text('All barangays')]),
+            for (final row in _barangays)
+              option(
+                value: row['c'] ?? '',
+                selected: _barangayCode == row['c'],
+                [Component.text(row['n'] ?? '')],
+              ),
+          ],
+        ),
       if (reviewKindForDirectory(_kind).isNotEmpty)
         _field('Flag reason', _flagReason, (value) => setState(() => _flagReason = value), placeholder: 'Required to flag'),
       if (_kind == 'revenue' && _shareTotal.isNotEmpty)
         p(classes: 'text-sm font-black text-zinc-900', [Component.text('Your share $_shareTotal')]),
-      if (_kind != 'overview' && _records.isEmpty && !_loading)
+      if (_kind != 'overview' && visible.isEmpty && !_loading)
         p(classes: 'text-xs text-zinc-500', [
           Component.text(
             _kind == 'jobs' || _kind == 'rentals' || _kind == 'properties' || _kind == 'bookings'
@@ -577,7 +603,7 @@ class _PartnerDeskPageState extends State<PartnerDeskPage> {
           ),
         ])
       else if (_kind != 'overview')
-        div(classes: 'flex flex-col gap-2', _records.map(_record).toList()),
+        div(classes: 'flex flex-col gap-2', visible.map(_record).toList()),
     ]);
   }
 
@@ -618,11 +644,41 @@ class _PartnerDeskPageState extends State<PartnerDeskPage> {
     );
   }
 
+  List<({String code, String label})> _deskCities() {
+    final areas = _profile['areas'];
+    final out = <({String code, String label})>[];
+    final seen = <String>{};
+    if (areas is! List) return out;
+    for (final area in areas) {
+      if (area is! Map) continue;
+      final raw = '${area['cityCode'] ?? area['areaKey'] ?? ''}'.trim();
+      final code = RegExp(r'^\d{9,10}$').hasMatch(raw) ? raw : psgcCityCodeForLegacy(psgcSpellSlug(raw));
+      if (code.isEmpty || !seen.add(code)) continue;
+      final label = '${area['city'] ?? area['municipality'] ?? code}'.trim();
+      out.add((code: code, label: label.isEmpty ? code : label));
+    }
+    return out;
+  }
+
+  Future<void> _loadPartnerProvinces() async {
+    final provinces = <String>{};
+    for (final city in _deskCities()) {
+      final province = psgcProvinceCodeForCity(city.code);
+      if (province.isNotEmpty) provinces.add(province);
+    }
+    await Future.wait(provinces.map(psgcEnsureProvinceBarangays));
+    if (!mounted) return;
+    setState(() => _barangays = psgcCachedBarangays(psgcProvinceCodeForCity(_areaKey), _areaKey));
+  }
+
   Future<void> _loadProfile() => _run(() async {
         _profile = await _call(partnerDeskCallable, partnerProfileData());
-        final keys = _profile['areaKeys'];
-        if (_areaKey.isEmpty && keys is List && keys.isNotEmpty) _areaKey = '${keys.first}';
+        if (_areaKey.isEmpty) {
+          final cities = _deskCities();
+          if (cities.isNotEmpty) _areaKey = cities.first.code;
+        }
         _loading = false;
+        await _loadPartnerProvinces();
       });
 
   Future<void> _loadList() => _run(() async {
