@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:web/web.dart' as web;
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:jaspr/dom.dart';
@@ -5,6 +7,7 @@ import 'package:jaspr/jaspr.dart';
 import 'package:jaspr_riverpod/jaspr_riverpod.dart';
 import 'package:riverpod/legacy.dart';
 
+import '../core/models/qna_message.dart';
 import '../core/providers/environment_provider.dart';
 
 // Navigation tab: 'services', 'vehicles', 'properties'
@@ -15,57 +18,45 @@ final listingsCursorsProvider = StateProvider<List<DocumentSnapshot?>>((ref) => 
 // Shared provider for global search integration
 final selectedListingIdProvider = StateProvider<String?>((ref) => null);
 
-class QnaMessage {
-  final String id;
-  final String senderName;
-  final String text;
-  final int createdAt;
-  final String? reply;
-
-  QnaMessage({required this.id, required this.senderName, required this.text, required this.createdAt, this.reply});
-
-  factory QnaMessage.fromMap(String id, Map<String, dynamic> map) {
-    return QnaMessage(
-      id: id,
-      senderName: map['senderName'] ?? map['userName'] ?? 'User',
-      text: map['text'] ?? map['question'] ?? '',
-      createdAt: map['createdAt'] ?? 0,
-      reply: map['reply'] ?? map['answer'],
-    );
-  }
-}
-
+/// Live questions for one listing. Real documents only: an empty listing stays empty.
 final listingQnaStreamProvider = StreamProvider.family<List<QnaMessage>, (String, String)>((ref, arg) {
   final firestore = ref.watch(firestoreProvider);
   final (colName, listingId) = arg;
-  return firestore
-      .collection(colName)
-      .doc(listingId)
-      .collection('qna')
-      .orderBy('createdAt', descending: false)
-      .snapshots()
-      .map((snap) {
-        if (snap.docs.isEmpty) {
-          // Fallback mock questions for UAT and UAT demo board
-          return [
-            QnaMessage(
-              id: 'mock_1',
-              senderName: 'Michael Tan',
-              text: 'Is this rate negotiable for long-term hires?',
-              createdAt: DateTime.now().subtract(const Duration(hours: 12)).millisecondsSinceEpoch,
-              reply: 'Yes, we offer special discounts for durations exceeding 15 days.',
-            ),
-            QnaMessage(
-              id: 'mock_2',
-              senderName: 'Sophia Reyes',
-              text: 'Are pets allowed in the vehicle/property?',
-              createdAt: DateTime.now().subtract(const Duration(hours: 2)).millisecondsSinceEpoch,
-            ),
-          ];
-        }
-        return snap.docs.map((d) => QnaMessage.fromMap(d.id, d.data())).toList();
-      })
-      .handleError((_) => <QnaMessage>[]);
+  final controller = StreamController<List<QnaMessage>>();
+  final latest = <String, List<QnaMessage>>{'questions': const [], 'qna': const []};
+  final subs = <StreamSubscription<QuerySnapshot<Map<String, dynamic>>>>[];
+
+  void emit() {
+    if (!controller.isClosed) controller.add(QnaMessage.merge(latest['questions']!, latest['qna']!));
+  }
+
+  ref.onDispose(() {
+    for (final sub in subs) {
+      sub.cancel();
+    }
+    controller.close();
+  });
+
+  for (final subName in const ['questions', 'qna']) {
+    subs.add(
+      firestore
+          .collection(colName)
+          .doc(listingId)
+          .collection(subName)
+          .snapshots()
+          .listen(
+            (snap) {
+              latest[subName] = [for (final doc in snap.docs) QnaMessage.fromMap(doc.id, doc.data(), sub: subName)];
+              emit();
+            },
+            onError: (_) {
+              latest[subName] = const [];
+              emit();
+            },
+          ),
+    );
+  }
+  return controller.stream;
 });
 
 class ListingData {
@@ -582,15 +573,15 @@ class _ListingsPageState extends State<ListingsPage> {
                                           : activeTab == 'properties'
                                           ? 'properties'
                                           : 'jobs';
-                                      if (qna.id.startsWith('mock_')) {
-                                        web.window.alert('Mock question removed.');
-                                      } else {
+                                      try {
                                         await firestore
                                             .collection(col)
                                             .doc(_detailsModalItem!.id)
-                                            .collection('qna')
+                                            .collection(qna.sub)
                                             .doc(qna.id)
                                             .delete();
+                                      } catch (e) {
+                                        web.window.alert('Could not remove the message: $e');
                                       }
                                     }
                                   },
@@ -621,17 +612,23 @@ class _ListingsPageState extends State<ListingsPage> {
                                           : activeTab == 'properties'
                                           ? 'properties'
                                           : 'jobs';
-                                      if (qna.id.startsWith('mock_')) {
-                                        web.window.alert('Mock reply posted: "$repText"');
-                                      } else {
+                                      try {
                                         await firestore
                                             .collection(col)
                                             .doc(_detailsModalItem!.id)
-                                            .collection('qna')
+                                            .collection(qna.sub)
                                             .doc(qna.id)
-                                            .update({
-                                              'reply': repText,
-                                            });
+                                            .update(
+                                              QnaMessage.replyPatch(
+                                                col,
+                                                qna.sub,
+                                                repText,
+                                                answeredAt: DateTime.now().millisecondsSinceEpoch,
+                                              ),
+                                            );
+                                        setState(() => _activeReplies.remove(qna.id));
+                                      } catch (e) {
+                                        web.window.alert('Could not post the reply: $e');
                                       }
                                     },
                                     classes: 'px-3 py-1 bg-indigo-500 hover:bg-indigo-600 text-white font-extrabold rounded-lg text-[9px] transition-colors shadow-sm',
@@ -657,12 +654,23 @@ class _ListingsPageState extends State<ListingsPage> {
                               : activeTab == 'properties'
                               ? 'properties'
                               : 'jobs';
-                          await firestore.collection(col).doc(_detailsModalItem!.id).collection('qna').add({
-                            'senderName': 'Admin Support',
-                            'text': textVal,
-                            'createdAt': DateTime.now().millisecondsSinceEpoch,
-                          });
-                          setState(() => _newQuestionText = '');
+                          try {
+                            await firestore
+                                .collection(col)
+                                .doc(_detailsModalItem!.id)
+                                .collection('questions')
+                                .add(
+                                  QnaMessage.newQuestionFields(
+                                    col,
+                                    textVal,
+                                    senderName: 'Admin Support',
+                                    createdAt: DateTime.now().millisecondsSinceEpoch,
+                                  ),
+                                );
+                            setState(() => _newQuestionText = '');
+                          } catch (e) {
+                            web.window.alert('Could not post the question: $e');
+                          }
                         },
                         classes: 'px-4.5 py-1.5 bg-black hover:bg-zinc-800 text-white font-extrabold rounded-xl text-[9px] transition-colors',
                         [Component.text('Post')],

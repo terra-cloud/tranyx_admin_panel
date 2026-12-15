@@ -39,6 +39,7 @@ graph TD
 | 2026-09-26 12:20 | **Feature & Rules** | `lib/pages/sla_config.dart`, `platform_config` | Added Job SLA configuration editor and dedicated Dispute Arbitration Console in admin portal. | **PASSED** |
 | 2026-09-29 05:53 | **Auth & Realtime** | `lib/core/providers/environment_provider.dart` | Real-time agent presence tracking, bootstrap credentials sync across dev/uat/prod. | **PASSED** |
 | 2026-10-12 11:00 | **Security & Rules Sync** | `firestore.rules`, `tool/sync_rules.dart`, `firebase.json` | Cross-project rules synchronization established with `tranyx_workspace`. Replaced legacy monolithic rules with unified, hardened rules (48,335 bytes). CEL short-circuiting added to prevent 10-read exhaustion, zero privilege escalation on users, promo_audit_trail and qna subcollection added. | **PASSED** (0 diff with workspace, predeploy hook verified) |
+| 2026-12-08 08:10 | **TRAD-13 Q&A feed** | `lib/pages/listings.dart`, `lib/core/models/qna_message.dart` | Public Q&A moderation reads `{rentals,properties,jobs}/{id}/questions` (customer web and mobile). Removed the empty-`qna` sample fallback. Replies write `answer` or `answerText` on that question. Rules already allow this admin read; no rules change. | **PASSED** (`dart run test/qna_message_test.dart`) |
 
 ---
 
@@ -56,6 +57,7 @@ graph TD
 | `platform_config` | Job SLAs & Platform Fees | Read by authenticated users; write restricted to `isAdminOrStaff()`. |
 | `kyc_submissions` | User Identity Verification | Read by document owner or `isAdminOrStaff()`; write by active user owner or `isAdminOrStaff()`. |
 | `audit_logs` / `admin_audit_logs` | System Activity & Audit Trail | Log viewing and management strictly restricted to `isAdminOrStaff()`. |
+| `{rentals,properties,jobs}/{id}/questions` | Public Q&A moderation feed | Customer apps write here. Read is open to non-partner tokens, so admin can read. An active signed-in user (including admin staff) can write. Rentals and properties store `name` / `text` / `answer`. Jobs store `authorName` / `questionText` / `answerText`. Legacy `{id}/qna` is still read so older portal posts remain visible. |
 
 ---
 
