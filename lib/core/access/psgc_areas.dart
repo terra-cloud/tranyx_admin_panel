@@ -1,3 +1,7 @@
+import 'psgc_city_codes.dart';
+
+export 'psgc_city_codes.dart';
+
 // PSA Philippine Standard Geographic Code, Third Quarter 2026.
 // As of 30 September 2026. Released 12 October 2026. Reference no. 2026-331.
 // Official publication: PSGC-3Q-2026-Publication-Datafile.xlsx
@@ -1855,8 +1859,8 @@ List<_PlaceHit> _hitsFor(String raw) {
   return hits;
 }
 
-/// `province-place`, for example `samar-calbayog-city` or `batangas-san-jose`.
-/// A unique nationwide city can omit the province. An ambiguous name without one returns empty.
+/// City or municipality PSGC code. A unique nationwide city can omit the province.
+/// An ambiguous name without one returns empty.
 String psgcAreaKey(String? province, String? place) {
   final hint = _provinceSlug(province);
   var hits = _hitsFor(place ?? '');
@@ -1864,6 +1868,6 @@ String psgcAreaKey(String? province, String? place) {
     hits = hits.where((hit) => hit.province == hint).toList();
   }
   if (hits.length != 1) return '';
-  return '${hits.first.province}-${hits.first.place}';
+  return psgcCityCodeForLegacy('${hits.first.province}-${hits.first.place}');
 }
 

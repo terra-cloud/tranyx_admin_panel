@@ -14,7 +14,7 @@ void main() {
     if (!ok) failed++;
   }
 
-  check('calbayog and calbayog city are different spellings of one key', slugArea('Calbayog') == 'calbayog' && slugArea('Calbayog City') == 'calbayog-city' && psgcAreaKey('Samar', 'Calbayog') == 'samar-calbayog-city' && psgcAreaKey('', 'City of Calbayog') == 'samar-calbayog-city');
+  check('calbayog and calbayog city are different spellings of one key', slugArea('Calbayog') == 'calbayog' && slugArea('Calbayog City') == 'calbayog-city' && psgcAreaKey('Samar', 'Calbayog') == '0806003000' && psgcAreaKey('', 'City of Calbayog') == '0806003000');
 
   StaffOpsException? duplicate;
   try {
@@ -136,15 +136,15 @@ void main() {
     psgcPlacesIn('Metro Manila').any((place) => place.label == 'Manila City' && place.city) &&
         psgcPlacesIn('Metro Manila').any((place) => place.label == 'Pateros' && !place.city),
   );
-  check('San Jose in two provinces is two keys', psgcAreaKey('Batangas', 'San Jose') != psgcAreaKey('Antique', 'San Jose') && psgcAreaKey('Batangas', 'San Jose') == 'batangas-san-jose');
+  check('San Jose in two provinces is two keys', psgcAreaKey('Batangas', 'San Jose') != psgcAreaKey('Antique', 'San Jose') && psgcAreaKey('Batangas', 'San Jose') == '0401022000');
   check(
     'spelling variants share a province key',
     slugArea('Peñablanca') == 'penablanca' &&
         slugArea('Sto. Tomas') == 'santo-tomas' &&
         slugArea('Sta. Cruz') == 'santa-cruz' &&
-        psgcAreaKey('', 'Penablanca') == 'cagayan-penablanca' &&
-        psgcAreaKey('', 'Manila') == 'metro-manila-manila-city' &&
-        psgcAreaKey('Batangas', 'San Jose') == 'batangas-san-jose' &&
+        psgcAreaKey('', 'Penablanca') == '0201519000' &&
+        psgcAreaKey('', 'Manila') == '1380600000' &&
+        psgcAreaKey('Batangas', 'San Jose') == '0401022000' &&
         psgcAreaKey('', 'San Jose').isEmpty,
   );
 
