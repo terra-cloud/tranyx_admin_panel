@@ -8,7 +8,9 @@ import 'package:jaspr_router/jaspr_router.dart';
 
 import '../app.dart';
 import '../core/access/portal_role.dart';
+import '../core/activity/activity_feed.dart';
 import '../core/providers/environment_provider.dart';
+import 'dashboard_activity.dart';
 import 'listings.dart';
 import 'bookings.dart';
 import 'chats.dart';
@@ -2208,6 +2210,8 @@ class _DashboardState extends State<Dashboard> {
             ],
           ),
       ]),
+
+      if (activityFeedVisibleForRole(profile?.role)) const DashboardActivitySection(),
 
       // ── P2P Liquidity & Agent Settlement Hub ──────────────────
       _buildP2PMetricsSection(context, p2pMetrics, isAdmin),
