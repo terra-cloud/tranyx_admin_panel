@@ -6,6 +6,7 @@ import 'package:jaspr_riverpod/jaspr_riverpod.dart';
 import 'package:riverpod/legacy.dart';
 
 import '../core/providers/environment_provider.dart';
+import '../core/services/booking_financials.dart';
 
 // Navigation tab: 'services', 'vehicles', 'properties'
 final listingsTabProvider = StateProvider<String>((ref) => 'services');
@@ -489,6 +490,38 @@ class _ListingsPageState extends State<ListingsPage> {
                         [Component.text(_detailsModalItem!.rawData['description'].toString())],
                       ),
                     ]),
+
+                  if (activeTab == 'vehicles' || activeTab == 'properties')
+                    () {
+                      final rates = listedRates(_detailsModalItem!.rawData);
+                      final deposit = listedDepositLabel(_detailsModalItem!.rawData);
+                      if (rates.isEmpty && deposit == null) return div([]);
+                      return div(classes: 'flex flex-col gap-2 border-t border-zinc-100 pt-3', [
+                        span(classes: 'text-[9px] font-extrabold text-zinc-400 uppercase tracking-wider', [
+                          Component.text('Listed Rates'),
+                        ]),
+                        div(
+                          classes: 'bg-zinc-50 p-3 rounded-xl border border-zinc-200/40 flex flex-col gap-1.5 text-xs',
+                          [
+                            for (final rate in rates)
+                              div(classes: 'flex justify-between text-zinc-800 font-semibold', [
+                                span([Component.text(rate.label)]),
+                                span([Component.text(formatPeso(rate.amount))]),
+                              ]),
+                            if (deposit != null)
+                              div(classes: 'flex justify-between text-zinc-600', [
+                                span([Component.text('Security deposit')]),
+                                span([Component.text(deposit)]),
+                              ]),
+                          ],
+                        ),
+                        p(classes: 'text-[10px] leading-relaxed text-zinc-400', [
+                          Component.text(
+                            'These are the prices stored on the listing. The platform fee is recorded on each booking when that booking is created.',
+                          ),
+                        ]),
+                      ]);
+                    }(),
 
                   // Specifications
                   div(classes: 'flex flex-col gap-2 border-t border-zinc-100 pt-3', [
