@@ -29,6 +29,7 @@ class WithdrawalRequest {
   final String userQrUrl;
   final String referenceNumber;
   final String proofImageUrl;
+  final String rawStatus;
   final String status; // WAITING_FOR_AGENT, AWAITING_AGENT_PAYMENT, PENDING_CONFIRMATION, APPROVED, REJECTED, CANCELLED
   final String? rejectionReason;
   final String? rejectionNote;
@@ -58,6 +59,7 @@ class WithdrawalRequest {
     this.userQrUrl = '',
     this.referenceNumber = '',
     this.proofImageUrl = '',
+    this.rawStatus = '',
     required this.status,
     this.rejectionReason,
     this.rejectionNote,
@@ -97,6 +99,7 @@ class WithdrawalRequest {
       userQrUrl: other.userQrUrl.isNotEmpty ? other.userQrUrl : userQrUrl,
       referenceNumber: other.referenceNumber.isNotEmpty ? other.referenceNumber : referenceNumber,
       proofImageUrl: other.proofImageUrl.isNotEmpty ? other.proofImageUrl : proofImageUrl,
+      rawStatus: other.rawStatus.isNotEmpty ? other.rawStatus : rawStatus,
       status: (other.status != 'WAITING_FOR_AGENT' || status == 'WAITING_FOR_AGENT') ? other.status : status,
       rejectionReason: other.rejectionReason ?? rejectionReason,
       rejectionNote: other.rejectionNote ?? rejectionNote,
@@ -249,7 +252,8 @@ class WithdrawalRequest {
     final rawNetAmount = parseAmount(map['netAmount'] ?? map['payoutAmount'] ?? map['receiveAmount']);
     final netAmount = rawNetAmount > 0 ? rawNetAmount : (amount - feeAmount > 0 ? (amount - feeAmount) : amount);
 
-    final rawStatus = (map['status'] ?? map['state'] ?? 'WAITING_FOR_AGENT').toString().toUpperCase();
+    final storedStatus = withdrawalStatusFromMap(map);
+    final rawStatus = canonicalWithdrawalStatus(storedStatus);
     String normalizedStatus;
     if (rawStatus.contains('APPROV') || rawStatus.contains('SUCCESS') || rawStatus.contains('COMPLET')) {
       normalizedStatus = 'APPROVED';
@@ -261,8 +265,10 @@ class WithdrawalRequest {
       normalizedStatus = 'PENDING_CONFIRMATION';
     } else if (rawStatus.contains('PAY') || rawStatus.contains('CLAIM') || rawStatus.contains('PROGRESS')) {
       normalizedStatus = 'AWAITING_AGENT_PAYMENT';
-    } else {
+    } else if (claimableWithdrawalStatuses.contains(rawStatus)) {
       normalizedStatus = 'WAITING_FOR_AGENT';
+    } else {
+      normalizedStatus = rawStatus.isEmpty ? 'UNKNOWN' : rawStatus;
     }
 
     return WithdrawalRequest(
@@ -279,6 +285,7 @@ class WithdrawalRequest {
       userQrUrl: extractUserQr(map),
       referenceNumber: (map['referenceNumber'] ?? map['refNumber'] ?? map['refNo'] ?? map['reference'] ?? '').toString(),
       proofImageUrl: extractProof(map),
+      rawStatus: storedStatus,
       status: normalizedStatus,
       rejectionReason: (map['rejectionReason'] ?? map['reason']) as String?,
       rejectionNote: (map['rejectionNote'] ?? map['note']) as String?,
@@ -568,14 +575,46 @@ class _WithdrawalsPageState extends State<WithdrawalsPage> {
     });
   }
 
-  bool _isSolanaPayout(WithdrawalRequest r) {
-    final m = '${r.rawData['method'] ?? ''} ${r.rawData['payoutMethod'] ?? ''} ${r.paymentMethod}'.toLowerCase();
-    final recorded = (r.rawData['walletPublicKey'] ?? r.rawData['walletAddress'] ?? '').toString().trim();
-    return m.contains('solana') || recorded.isNotEmpty;
+  Map<String, dynamic> _walletDoc(WithdrawalRequest r) {
+    return {
+      ...r.rawData,
+      'paymentMethod': r.rawData['paymentMethod'] ?? r.paymentMethod,
+    };
+  }
+
+  Map<String, dynamic>? _connectedWalletFields(UserProfileModel? profile) {
+    if (profile == null) return null;
+    return {
+      'walletPublicKey': profile.walletPublicKey,
+      'solanaWalletAddress': profile.solanaWalletAddress,
+      'walletAddress': profile.walletAddress,
+    };
+  }
+
+  UserProfileModel? _matchedUser(WithdrawalRequest req, [List<UserProfileModel>? users]) {
+    final list = users ?? context.read(usersStreamProvider).value ?? const <UserProfileModel>[];
+    for (final user in list) {
+      if (user.uid == req.uid || (req.userEmail.isNotEmpty && user.email == req.userEmail)) return user;
+    }
+    return null;
   }
 
   RecipientWalletAssessment _recipientWallet(WithdrawalRequest r, UserProfileModel? profile) {
-    return assessRecipientWallet(withdrawal: r.rawData, linkedProfileWallet: profile?.walletPublicKey);
+    return assessRecipientWallet(withdrawal: _walletDoc(r), connectedUser: _connectedWalletFields(profile));
+  }
+
+  bool _disbursementBlocked(WithdrawalRequest req, [List<UserProfileModel>? users]) {
+    final wallet = _recipientWallet(req, _matchedUser(req, users));
+    if (!wallet.blocksDisbursement) return false;
+    _triggerToast(wallet.message);
+    return true;
+  }
+
+  String? _myUid(fb.User? adminUser) => adminUser?.uid ?? context.read(adminAuthProvider).currentUser?.uid;
+
+  bool _canClaim(WithdrawalRequest req, fb.User? adminUser) {
+    return decideWithdrawalClaim(rawStatus: req.rawStatus, agentId: req.agentId, callerUid: _myUid(adminUser)) ==
+        WithdrawalClaimDecision.claim;
   }
 
   void _copyToClipboard(String fieldKey, String text) {
@@ -634,8 +673,8 @@ class _WithdrawalsPageState extends State<WithdrawalsPage> {
     setState(() => _isProcessing = true);
 
     try {
-      // Server-side claim (staffOps): role check, one transaction so two agents cannot both win, and the status
-      // whitelist covers every "waiting" status the queue shows (TRAD-12: PENDING_REVIEW used to be refused).
+      // Server-side claim (staffOps), one transaction. PENDING_REVIEW is claimable. A leftover
+      // agentId on a queued status is not treated as another agent's claim.
       final app = await context.read(firebaseAppProvider.future);
       await withStableStaffOpsKey(
         _staffOpsKeys,
@@ -739,6 +778,7 @@ class _WithdrawalsPageState extends State<WithdrawalsPage> {
 
   /// Records the claim holder's receipt. Does not pay or settle the cashout.
   Future<void> _executeSubmitProof(WithdrawalRequest req, fb.User? adminUser) async {
+    if (_disbursementBlocked(req)) return;
     Map<String, dynamic> data;
     try {
       data = submitWithdrawalProofData(
@@ -779,6 +819,7 @@ class _WithdrawalsPageState extends State<WithdrawalsPage> {
 
   /// Staff cannot mark a P2P cashout paid. Owner confirm is the only settlement.
   Future<void> _executeApproveWithdrawal(WithdrawalRequest req, fb.User? adminUser) async {
+    if (_disbursementBlocked(req)) return;
     if (_isProcessing) return;
     setState(() => _isProcessing = true);
     _triggerToast(missingStaffOpMessage(MissingStaffOp.settleP2pAsStaff));
@@ -896,7 +937,7 @@ class _WithdrawalsPageState extends State<WithdrawalsPage> {
 
   /// Batch claim selected waiting cashouts
   Future<void> _executeBatchClaim(List<WithdrawalRequest> items, fb.User? adminUser) async {
-    final waitingItems = items.where((reqItem) => _selectedWithdrawalIds.contains(reqItem.id) && reqItem.status == 'WAITING_FOR_AGENT').toList();
+    final waitingItems = items.where((reqItem) => _selectedWithdrawalIds.contains(reqItem.id) && _canClaim(reqItem, adminUser)).toList();
     if (waitingItems.isEmpty) {
       _triggerToast('No "Waiting for Agent" requests selected to claim.');
       return;
@@ -1722,16 +1763,19 @@ class _WithdrawalsPageState extends State<WithdrawalsPage> {
         td(classes: 'py-3.5 px-4 text-right', [
           div(classes: 'flex items-center justify-end gap-1.5 flex-wrap', [
             // Quick action based on status
-            if (item.status == 'WAITING_FOR_AGENT')
+            if (_canClaim(item, adminUser))
               button(
                 onClick: () => _executeClaimCashout(item, adminUser),
                 classes:
                     'px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs cursor-pointer shadow-sm transition-all',
                 [Component.text('⚡ Claim')],
               )
-            else if (item.status == 'AWAITING_AGENT_PAYMENT')
+            else if (item.status == 'AWAITING_AGENT_PAYMENT' &&
+                decideWithdrawalClaim(rawStatus: item.rawStatus, agentId: item.agentId, callerUid: _myUid(adminUser)) !=
+                    WithdrawalClaimDecision.claimedByOther)
               button(
                 onClick: () {
+                  if (_disbursementBlocked(item)) return;
                   setState(() {
                     _targetWithdrawalForProof = item;
                     _proofReferenceNumber = '';
@@ -1745,7 +1789,10 @@ class _WithdrawalsPageState extends State<WithdrawalsPage> {
               )
             else if (item.status == 'PENDING_CONFIRMATION')
               button(
-                onClick: () => _executeApproveWithdrawal(item, adminUser),
+                onClick: () {
+                  if (_disbursementBlocked(item)) return;
+                  _executeApproveWithdrawal(item, adminUser);
+                },
                 classes:
                     'px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs cursor-pointer shadow-sm transition-all',
                 [Component.text('✓ Finalize')],
@@ -2087,31 +2134,35 @@ class _WithdrawalsPageState extends State<WithdrawalsPage> {
                     ),
                   ]),
 
-                  // TRAD-12: show the address stored on the withdrawal. Compared with the profile wallet
-                  // for display only. A base58 check or a field match is not a payout authorization.
-                  if (_isSolanaPayout(req))
-                    () {
-                      final wallet = _recipientWallet(req, matchedUser);
-                      final tone = wallet.trust == RecipientWalletTrust.matchesLinkedProfile ? 'text-zinc-700' : 'text-rose-700';
-                      return div(classes: 'flex flex-col gap-1.5 border-t border-zinc-100 pt-2', [
-                        span(classes: 'text-[10px] text-zinc-400 uppercase font-black', [Component.text('Recipient Solana Wallet')]),
-                        span(classes: 'text-[11px] font-semibold leading-relaxed $tone', [Component.text(wallet.message)]),
-                        if (wallet.recordedAddress != null)
+                  () {
+                    final wallet = _recipientWallet(req, matchedUser);
+                    final warn = !wallet.valid;
+                    return div(
+                      classes:
+                          'flex flex-col gap-1.5 border-t border-zinc-100 pt-2 ${warn ? "rounded-xl bg-rose-50 border border-rose-200 p-2.5" : ""}',
+                      [
+                        span(classes: 'text-[10px] text-zinc-400 uppercase font-black', [
+                          Component.text('Recipient Solana Wallet Address'),
+                        ]),
+                        if (wallet.address != null)
                           span(classes: 'font-mono font-bold text-[11px] text-zinc-900 break-all', [
-                            Component.text('On withdrawal: ${wallet.recordedAddress}'),
-                          ]),
-                        if (wallet.linkedProfileWallet != null)
-                          span(classes: 'font-mono text-[11px] text-zinc-600 break-all', [
-                            Component.text('On profile: ${wallet.linkedProfileWallet}'),
-                          ]),
+                            Component.text(wallet.address!),
+                          ])
+                        else
+                          span(classes: 'font-mono text-[11px] text-zinc-500', [Component.text('Not available')]),
+                        span(
+                          classes: 'text-[11px] font-semibold leading-relaxed ${warn ? "text-rose-700" : "text-zinc-500"}',
+                          [Component.text(wallet.message)],
+                        ),
                         if (wallet.copyableAddress != null)
                           button(
                             onClick: () => _copyToClipboard('insp_wallet_${req.id}', wallet.copyableAddress!),
                             classes: 'self-start px-2.5 py-1 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-xs font-bold text-indigo-700 border-0 cursor-pointer',
-                            [Component.text(_copiedFields['insp_wallet_${req.id}'] == true ? 'Copied ✓' : 'Copy matching address')],
+                            [Component.text(_copiedFields['insp_wallet_${req.id}'] == true ? 'Copied ✓' : 'Copy')],
                           ),
-                      ]);
-                    }(),
+                      ],
+                    );
+                  }(),
 
                   if (req.referenceNumber.isNotEmpty)
                     div(classes: 'flex items-center justify-between border-t border-zinc-100 pt-2', [
@@ -2206,7 +2257,8 @@ class _WithdrawalsPageState extends State<WithdrawalsPage> {
 
               // Right: Primary Step Progression Actions
               div(classes: 'flex items-center gap-2', [
-                if (req.agentId != null && req.agentId!.isNotEmpty && !isClaimedByMe && req.status != 'APPROVED' && req.status != 'REJECTED')
+                if (decideWithdrawalClaim(rawStatus: req.rawStatus, agentId: req.agentId, callerUid: myUid) ==
+                    WithdrawalClaimDecision.claimedByOther)
                   span(
                     classes: 'px-4 py-2 rounded-2xl bg-zinc-200 text-zinc-700 font-bold text-xs flex items-center gap-1.5',
                     [
@@ -2214,7 +2266,7 @@ class _WithdrawalsPageState extends State<WithdrawalsPage> {
                       Component.text('Claimed by ${req.agentName ?? req.agentId}'),
                     ],
                   )
-                else if (req.status == 'WAITING_FOR_AGENT')
+                else if (_canClaim(req, adminUser))
                   button(
                     onClick: () => _executeClaimCashout(req, adminUser),
                     classes:
@@ -2224,6 +2276,7 @@ class _WithdrawalsPageState extends State<WithdrawalsPage> {
                 else if (req.status == 'AWAITING_AGENT_PAYMENT')
                   button(
                     onClick: () {
+                      if (_disbursementBlocked(req, usersList)) return;
                       setState(() {
                         _targetWithdrawalForProof = req;
                         _proofReferenceNumber = '';
@@ -2237,7 +2290,10 @@ class _WithdrawalsPageState extends State<WithdrawalsPage> {
                   )
                 else if (req.status == 'PENDING_CONFIRMATION')
                   button(
-                    onClick: () => setState(() => _showApproveConfirmModal = true),
+                    onClick: () {
+                      if (_disbursementBlocked(req, usersList)) return;
+                      setState(() => _showApproveConfirmModal = true);
+                    },
                     classes:
                         'px-5 py-2.5 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white font-black text-xs cursor-pointer shadow-md shadow-emerald-500/20 transition-all',
                     [Component.text('Owner must confirm')],
@@ -2283,6 +2339,23 @@ class _WithdrawalsPageState extends State<WithdrawalsPage> {
                 span(classes: 'text-indigo-950 font-black text-base', [Component.text('₱${req.amount.toStringAsFixed(2)}')]),
               ]),
             ]),
+            () {
+              final wallet = _recipientWallet(req, _matchedUser(req));
+              return div(classes: 'p-3 rounded-2xl border ${wallet.valid ? "border-zinc-200" : "border-rose-300 bg-rose-50"} flex flex-col gap-1', [
+                span(classes: 'text-[10px] uppercase font-black text-zinc-500', [Component.text('Recipient Solana Wallet Address')]),
+                span(classes: 'font-mono text-[11px] font-bold break-all text-zinc-900', [
+                  Component.text(wallet.address ?? 'Not available'),
+                ]),
+                if (!wallet.valid)
+                  span(classes: 'text-[11px] font-semibold text-rose-700', [Component.text(wallet.message)]),
+                if (wallet.copyableAddress != null)
+                  button(
+                    onClick: () => _copyToClipboard('proof_wallet_${req.id}', wallet.copyableAddress!),
+                    classes: 'self-start px-2.5 py-1 rounded-xl bg-indigo-50 text-xs font-bold text-indigo-700 border-0 cursor-pointer',
+                    [Component.text(_copiedFields['proof_wallet_${req.id}'] == true ? 'Copied ✓' : 'Copy')],
+                  ),
+              ]);
+            }(),
 
             // Form Inputs
             div(classes: 'flex flex-col gap-4 text-xs', [
@@ -2598,7 +2671,7 @@ class _WithdrawalsPageState extends State<WithdrawalsPage> {
   Component _buildBatchActionBar(List<WithdrawalRequest> items, fb.User? adminUser) {
     final selectedCount = _selectedWithdrawalIds.length;
     final selectedItems = items.where((reqItem) => _selectedWithdrawalIds.contains(reqItem.id)).toList();
-    final waitingSelected = selectedItems.where((reqItem) => reqItem.status == 'WAITING_FOR_AGENT').length;
+    final waitingSelected = selectedItems.where((reqItem) => _canClaim(reqItem, adminUser)).length;
     final totalSelectedAmount = selectedItems.fold<double>(0.0, (acc, reqItem) => acc + reqItem.amount);
 
     return div(

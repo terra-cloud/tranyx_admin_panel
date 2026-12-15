@@ -326,60 +326,113 @@ void main() async {
     );
   }
 
-  // Wallet display. Matching fields is not a server-side security fix.
+  // Claim eligibility. PENDING_REVIEW is waiting. A leftover agentId is not a lock.
+  {
+    check(
+      'PENDING_REVIEW with no agent can be claimed',
+      decideWithdrawalClaim(rawStatus: 'PENDING_REVIEW', agentId: '', callerUid: 'agt') ==
+          WithdrawalClaimDecision.claim,
+    );
+    check(
+      'a leftover agentId on PENDING_REVIEW is not another agent\'s claim',
+      decideWithdrawalClaim(rawStatus: 'pending review', agentId: 'ghost', callerUid: 'agt') ==
+          WithdrawalClaimDecision.claim,
+    );
+    check(
+      'an in-progress cashout held by someone else is blocked',
+      decideWithdrawalClaim(rawStatus: 'AWAITING_AGENT_PAYMENT', agentId: 'agt2', callerUid: 'agt') ==
+          WithdrawalClaimDecision.claimedByOther,
+    );
+    check(
+      'the holding agent is already assigned',
+      decideWithdrawalClaim(rawStatus: 'AWAITING_AGENT_PAYMENT', agentId: 'agt', callerUid: 'agt') ==
+          WithdrawalClaimDecision.alreadyMine,
+    );
+    check(
+      'an in-progress cashout with no agent is not locked',
+      decideWithdrawalClaim(rawStatus: 'AWAITING_AGENT_PAYMENT', agentId: '  ', callerUid: 'agt') ==
+          WithdrawalClaimDecision.claim,
+    );
+    check(
+      'an approved cashout is not claimable',
+      decideWithdrawalClaim(rawStatus: 'APPROVED', agentId: null, callerUid: 'agt') ==
+          WithdrawalClaimDecision.notClaimable,
+    );
+    check(
+      'a missing status is not treated as waiting',
+      withdrawalStatusFromMap(const {}) == '' &&
+          decideWithdrawalClaim(rawStatus: '', agentId: null, callerUid: 'agt') == WithdrawalClaimDecision.notClaimable,
+    );
+  }
+
+  // Recipient Solana address. The request address wins. The connected wallet is only a fallback.
   {
     const recorded = 'So11111111111111111111111111111111111111112';
-    check('fixture address is base58-shaped', looksLikeSolanaAddress(recorded));
+    const other = 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA';
+    check('fixture address is base58-shaped', looksLikeSolanaAddress(recorded) && looksLikeSolanaAddress(other));
 
-    final missing = assessRecipientWallet(withdrawal: const {}, linkedProfileWallet: recorded);
-    check(
-      'a missing withdrawal address is not replaced by the profile wallet',
-      missing.trust == RecipientWalletTrust.missing &&
-          missing.copyableAddress == null &&
-          missing.recordedAddress == null,
-    );
-
-    final only = assessRecipientWallet(withdrawal: const {'walletPublicKey': recorded}, linkedProfileWallet: null);
-    check(
-      'base58 alone does not authorize a copy',
-      only.trust == RecipientWalletTrust.recordedOnly &&
-          only.copyableAddress == null &&
-          !only.backendAuthorization &&
-          only.message.contains('not backend verification'),
-    );
-
-    final mismatch = assessRecipientWallet(
-      withdrawal: const {'walletPublicKey': recorded, 'walletVerified': true},
-      linkedProfileWallet: 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA',
+    final onRequest = assessRecipientWallet(
+      withdrawal: const {'walletPublicKey': recorded, 'method': 'solana'},
+      connectedUser: const {'walletPublicKey': other},
     );
     check(
-      'a mismatched profile wallet is not substituted, even if the document flag is set',
-      mismatch.trust == RecipientWalletTrust.mismatch &&
-          mismatch.copyableAddress == null &&
-          mismatch.documentSaysVerified &&
-          !mismatch.backendAuthorization &&
-          mismatch.message.contains('not substituted'),
+      'a valid address on the withdrawal is copied and the profile wallet is not substituted',
+      onRequest.trust == RecipientWalletTrust.request &&
+          onRequest.copyableAddress == recorded &&
+          !onRequest.blocksDisbursement &&
+          onRequest.message.contains('not substituted'),
     );
 
-    final match = assessRecipientWallet(
-      withdrawal: const {'walletAddress': recorded},
-      linkedProfileWallet: recorded,
+    final fallback = assessRecipientWallet(
+      withdrawal: const {'method': 'solana', 'payoutMethod': 'Solana'},
+      connectedUser: const {'walletPublicKey': recorded},
     );
     check(
-      'a matching stored address can be copied and is still not backend verification',
-      match.trust == RecipientWalletTrust.matchesLinkedProfile &&
-          match.copyableAddress == recorded &&
-          !match.backendAuthorization &&
-          match.message.contains('not backend verification'),
+      'a missing request address falls back to the connected wallet',
+      fallback.trust == RecipientWalletTrust.connected &&
+          fallback.copyableAddress == recorded &&
+          !fallback.blocksDisbursement,
+    );
+
+    final missingSolana = assessRecipientWallet(
+      withdrawal: const {'method': 'solana'},
+      connectedUser: const {},
+    );
+    check(
+      'a Solana payout with no address blocks disbursement',
+      missingSolana.trust == RecipientWalletTrust.missing &&
+          missingSolana.copyableAddress == null &&
+          missingSolana.blocksDisbursement,
+    );
+
+    final missingFiat = assessRecipientWallet(
+      withdrawal: const {'paymentMethod': 'GCash'},
+      connectedUser: null,
+    );
+    check(
+      'a fiat cashout with no Solana wallet warns and does not block the GCash payout',
+      missingFiat.trust == RecipientWalletTrust.missing && !missingFiat.blocksDisbursement,
     );
 
     final invalid = assessRecipientWallet(
-      withdrawal: const {'walletPublicKey': 'not-a-wallet'},
-      linkedProfileWallet: recorded,
+      withdrawal: const {'walletPublicKey': 'not-a-wallet', 'method': 'solana'},
+      connectedUser: const {'walletPublicKey': recorded},
     );
     check(
-      'a non-address is not presented as a payout destination',
-      invalid.trust == RecipientWalletTrust.invalidFormat && invalid.copyableAddress == null,
+      'an invalid request address is not replaced and blocks disbursement',
+      invalid.trust == RecipientWalletTrust.invalid &&
+          invalid.copyableAddress == null &&
+          invalid.address == 'not-a-wallet' &&
+          invalid.blocksDisbursement,
+    );
+
+    final conflict = assessRecipientWallet(
+      withdrawal: const {'walletPublicKey': recorded, 'walletAddress': other},
+      connectedUser: const {'walletPublicKey': recorded},
+    );
+    check(
+      'disagreeing addresses on the request are not reduced to one',
+      conflict.trust == RecipientWalletTrust.conflict && conflict.copyableAddress == null && conflict.blocksDisbursement,
     );
   }
 
