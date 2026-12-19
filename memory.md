@@ -39,6 +39,7 @@ graph TD
 | 2026-09-26 12:20 | **Feature & Rules** | `lib/pages/sla_config.dart`, `platform_config` | Added Job SLA configuration editor and dedicated Dispute Arbitration Console in admin portal. | **PASSED** |
 | 2026-09-29 05:53 | **Auth & Realtime** | `lib/core/providers/environment_provider.dart` | Real-time agent presence tracking, bootstrap credentials sync across dev/uat/prod. | **PASSED** |
 | 2026-10-12 11:00 | **Security & Rules Sync** | `firestore.rules`, `tool/sync_rules.dart`, `firebase.json` | Cross-project rules synchronization established with `tranyx_workspace`. Replaced legacy monolithic rules with unified, hardened rules (48,335 bytes). CEL short-circuiting added to prevent 10-read exhaustion, zero privilege escalation on users, promo_audit_trail and qna subcollection added. | **PASSED** (0 diff with workspace, predeploy hook verified) |
+| 2026-12-19 12:19 | **Auth / App Check** | `lib/core/services/staff_ops_service.dart`, `staff_ops_contract.dart`, Hosting build | reCAPTCHA Enterprise App Check was temporarily removed from Tranyx Admin per Zeus's request so staff transactions work on `dev`, `uat`, and `prod` without App Check errors. Firebase Auth ID tokens, staff/admin custom-claim checks, and 401 ID-token refresh remain. Prod Cloud Functions already have `ENFORCE_APP_CHECK=false`. | **RECORDED** |
 
 ---
 
@@ -76,3 +77,8 @@ graph TD
 > 3. **Environment Authentication Synchronization**:
 >    - `lib/core/providers/environment_provider.dart` (`syncEnvAuth`).
 >    - Admin Portal users authenticate to `tranyx-admin-portal` and auto-sync credentials/bootstrap docs to the selected target environment (`tranyx-dev`, `tranyx-uat`, `tranyx-app`) so `isAdminOrStaff()` succeeds without 403 errors.
+>
+> 4. **Temporary reCAPTCHA Enterprise Removal**:
+>    - Per Zeus's request, Tranyx Admin no longer activates reCAPTCHA Enterprise App Check, fetches App Check tokens, or requires `X-Firebase-AppCheck` on `staffOps` / workspace callables.
+>    - Staff transactions on `dev`, `uat`, and `prod` authenticate with the Firebase Auth ID token. Staff/admin custom claims and 401 ID-token refresh stay in place.
+>    - Hosting builds no longer require `APP_CHECK_RECAPTCHA_ENTERPRISE_SITE_KEY_PROD`. Prod Cloud Functions already have `ENFORCE_APP_CHECK=false`.

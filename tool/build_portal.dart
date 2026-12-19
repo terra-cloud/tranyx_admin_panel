@@ -11,17 +11,13 @@ import 'package:tranyx_admin_portal/core/services/staff_ops_contract.dart';
 /// Plain `dart run build_runner` uses dart2js without those libraries, so `dart:ui`
 /// imports are expected. This script does not copy `build/web` onto `build/jaspr`.
 ///
-/// `--release` writes `build/jaspr` only when the production Enterprise site key is
-/// usable and no debug or emulator setting is present. The key is the committed
-/// [prodEnterpriseSiteKey] unless `APP_CHECK_RECAPTCHA_ENTERPRISE_SITE_KEY_PROD` is
-/// set. The key is not printed.
-/// `--fixture` compiles with a non-registered key and moves the output to
-/// `build/jaspr-fixture`. That directory is not the Hosting public path.
+/// `--release` writes `build/jaspr` when no emulator setting is present. A production
+/// reCAPTCHA Enterprise site key is not required.
+/// `--fixture` compiles and moves the output to `build/jaspr-fixture`. That directory
+/// is not the Hosting public path.
 ///
 ///   dart run tool/build_portal.dart --release -- --dart-define=IMGBB_API_KEY=...
 ///   dart run tool/build_portal.dart --fixture
-const String fixtureEnterpriseSiteKey = 'FixtureNotARegisteredEnterpriseKey0001';
-
 Future<void> main(List<String> args) async {
   final fixture = args.contains('--fixture');
   final release = args.contains('--release');
@@ -33,10 +29,7 @@ Future<void> main(List<String> args) async {
   final extra = separator >= 0 ? args.sublist(separator + 1) : const <String>[];
 
   if (release) {
-    final key = _releaseProdKey();
     final gate = evaluateHostingRelease(
-      prodEnterpriseSiteKey: key,
-      debugToken: Platform.environment['APP_CHECK_DEBUG_TOKEN'] ?? '',
       functionsBaseUrl: Platform.environment['FUNCTIONS_BASE_URL'] ?? '',
     );
     if (!gate.allowed) {
@@ -45,16 +38,13 @@ Future<void> main(List<String> args) async {
     }
     stdout.writeln(gate.message);
     stdout.writeln('Release compile with locked jaspr_cli 0.23.4. Output directory: build/jaspr.');
-    exit(await _jaspr(['--dart-define=APP_CHECK_RECAPTCHA_ENTERPRISE_SITE_KEY_PROD=$key', ...extra]));
+    exit(await _jaspr(extra));
   }
 
   stdout.writeln(
-    'FIXTURE compile. Not production-ready. The key is not registered with Fraud Defense. Output will be build/jaspr-fixture, not the Hosting directory build/jaspr.',
+    'FIXTURE compile. Not production-ready. Output will be build/jaspr-fixture, not the Hosting directory build/jaspr.',
   );
-  final code = await _jaspr([
-    '--dart-define=APP_CHECK_RECAPTCHA_ENTERPRISE_SITE_KEY_PROD=$fixtureEnterpriseSiteKey',
-    ...extra,
-  ]);
+  final code = await _jaspr(extra);
   if (code != 0) exit(code);
   final src = Directory('build/jaspr');
   if (!src.existsSync()) {
@@ -66,11 +56,6 @@ Future<void> main(List<String> args) async {
   src.renameSync(dest.path);
   stdout.writeln('Moved fixture output to build/jaspr-fixture. build/jaspr was not left in place.');
   exit(0);
-}
-
-String _releaseProdKey() {
-  final fromEnv = (Platform.environment['APP_CHECK_RECAPTCHA_ENTERPRISE_SITE_KEY_PROD'] ?? '').trim();
-  return fromEnv.isEmpty ? prodEnterpriseSiteKey : fromEnv;
 }
 
 Future<int> _jaspr(List<String> args) async {
