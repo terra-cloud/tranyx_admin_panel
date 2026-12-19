@@ -39,6 +39,7 @@ graph TD
 | 2026-09-26 12:20 | **Feature & Rules** | `lib/pages/sla_config.dart`, `platform_config` | Added Job SLA configuration editor and dedicated Dispute Arbitration Console in admin portal. | **PASSED** |
 | 2026-09-29 05:53 | **Auth & Realtime** | `lib/core/providers/environment_provider.dart` | Real-time agent presence tracking, bootstrap credentials sync across dev/uat/prod. | **PASSED** |
 | 2026-10-12 11:00 | **Security & Rules Sync** | `firestore.rules`, `tool/sync_rules.dart`, `firebase.json` | Cross-project rules synchronization established with `tranyx_workspace`. Replaced legacy monolithic rules with unified, hardened rules (48,335 bytes). CEL short-circuiting added to prevent 10-read exhaustion, zero privilege escalation on users, promo_audit_trail and qna subcollection added. | **PASSED** (0 diff with workspace, predeploy hook verified) |
+| 2026-12-19 | **KYC AI pre-screen UI** | `lib/pages/kyc.dart`, `staff_ops_contract.dart`, `staff_ops_service.dart` | Admin KYC desk calls workspace `staffKyc` for queue badges, inspection verdicts, re-screen, and 5-minute signed document URLs. Manual Approve / Reject stays with staff. Undeployed `staffKyc` shows “AI pre-screening unavailable” and does not block review. | **PASSED** (`dart run test/staff_kyc_contract_test.dart`; existing contract tests; changed files analyze clean) |
 
 ---
 
