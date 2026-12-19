@@ -160,3 +160,48 @@ Future<Map<String, dynamic>> callWorkspaceCallable(
   }
   return parseStaffOpsResponse(res.statusCode, res.body);
 }
+
+/// Calls workspace `staffKyc` on the selected environment (`tranyx-dev`, `tranyx-uat`, or
+/// `tranyx-app`) with that app's staff ID token.
+Future<Map<String, dynamic>> callStaffKyc(
+  FirebaseApp app,
+  Map<String, dynamic> data, {
+  Duration timeout = const Duration(seconds: 70),
+}) {
+  final action = data['action']?.toString() ?? '';
+  ensureSupportedStaffKycAction(action);
+  return callWorkspaceCallable(app, staffKycCallable, data, timeout: timeout);
+}
+
+Future<KycScreeningLookup> staffKycGetScreening(FirebaseApp app, String uid) async {
+  final result = await callStaffKyc(app, staffKycGetScreeningData(uid));
+  return parseStaffKycGetScreening(result);
+}
+
+Future<Map<String, KycScreeningDoc?>> staffKycGetScreenings(FirebaseApp app, List<String> uids) async {
+  final merged = <String, KycScreeningDoc?>{};
+  for (final chunk in chunkStaffKycUids(uids)) {
+    final result = await callStaffKyc(app, staffKycGetScreeningsData(chunk));
+    merged.addAll(parseStaffKycGetScreenings(result));
+  }
+  return merged;
+}
+
+Future<KycScreeningDoc> staffKycRescreen(
+  FirebaseApp app,
+  String uid, {
+  String? section,
+  KycScreeningDoc? previous,
+}) async {
+  final result = await callStaffKyc(
+    app,
+    staffKycRescreenData(uid, section: section),
+    timeout: const Duration(seconds: 120),
+  );
+  return parseStaffKycRescreen(result, previous: previous);
+}
+
+Future<KycDocumentUrls> staffKycGetDocumentUrls(FirebaseApp app, String uid) async {
+  final result = await callStaffKyc(app, staffKycGetDocumentUrlsData(uid));
+  return KycDocumentUrls.fromMap(result);
+}
