@@ -709,3 +709,405 @@ RecipientWalletAssessment assessRecipientWallet({
         'The withdrawal address matches the wallet stored on the recipient profile. That match is not backend verification. Do not treat it as authorization to pay; the server must still confirm the linked payout wallet.$flagNote',
   );
 }
+
+/// Workspace callable that reads Admin-only `kyc_screenings` and signs private KYC objects.
+const String staffKycCallable = 'staffKyc';
+
+const Set<String> supportedStaffKycActions = {
+  'getScreening',
+  'getScreenings',
+  'rescreen',
+  'getDocumentUrls',
+};
+
+const Set<String> staffKycSections = {'idVerification', 'backgroundCheck'};
+
+/// Matches the backend `staffKyc` uid check.
+final RegExp staffKycUidPattern = RegExp(r'^[A-Za-z0-9_-]{1,128}$');
+
+const int staffKycBatchCap = 50;
+
+const String staffKycUnavailableMessage = 'AI pre-screening unavailable';
+
+bool isStaffKycUid(String uid) => staffKycUidPattern.hasMatch(uid.trim());
+
+String requireStaffKycUid(String raw) {
+  final uid = raw.trim();
+  if (!isStaffKycUid(uid)) {
+    throw const StaffOpsException('invalid-argument', 'uid is invalid.', detailCode: 'invalid-argument');
+  }
+  return uid;
+}
+
+void ensureSupportedStaffKycAction(String action) {
+  if (!supportedStaffKycActions.contains(action)) {
+    throw StaffOpsException(
+      'failed-precondition',
+      'staffKyc action "$action" is not a supported contract. No request was sent.',
+      detailCode: 'SERVER_ACTION_ABSENT',
+    );
+  }
+}
+
+Map<String, dynamic> staffKycGetScreeningData(String uid) {
+  return {'action': 'getScreening', 'uid': requireStaffKycUid(uid)};
+}
+
+Map<String, dynamic> staffKycGetScreeningsData(List<String> uids) {
+  final cleaned = <String>[];
+  final seen = <String>{};
+  for (final raw in uids) {
+    final uid = raw.trim();
+    if (!isStaffKycUid(uid) || !seen.add(uid)) continue;
+    cleaned.add(uid);
+  }
+  if (cleaned.isEmpty) {
+    throw const StaffOpsException(
+      'invalid-argument',
+      'uids must be a non-empty array.',
+      detailCode: 'invalid-argument',
+    );
+  }
+  if (cleaned.length > staffKycBatchCap) {
+    throw StaffOpsException(
+      'invalid-argument',
+      'uids is limited to $staffKycBatchCap.',
+      detailCode: 'invalid-argument',
+    );
+  }
+  return {'action': 'getScreenings', 'uids': cleaned};
+}
+
+Map<String, dynamic> staffKycRescreenData(String uid, {String? section}) {
+  final data = <String, dynamic>{'action': 'rescreen', 'uid': requireStaffKycUid(uid)};
+  final trimmed = section?.trim() ?? '';
+  if (trimmed.isEmpty) return data;
+  if (!staffKycSections.contains(trimmed)) {
+    throw const StaffOpsException(
+      'invalid-argument',
+      'section must be idVerification or backgroundCheck.',
+      detailCode: 'invalid-argument',
+    );
+  }
+  data['section'] = trimmed;
+  return data;
+}
+
+Map<String, dynamic> staffKycGetDocumentUrlsData(String uid) {
+  return {'action': 'getDocumentUrls', 'uid': requireStaffKycUid(uid)};
+}
+
+/// Splits queue uids into `getScreenings` batches of at most [staffKycBatchCap].
+List<List<String>> chunkStaffKycUids(Iterable<String> uids, {int size = staffKycBatchCap}) {
+  final cap = size < 1 ? staffKycBatchCap : (size > staffKycBatchCap ? staffKycBatchCap : size);
+  final cleaned = <String>[];
+  final seen = <String>{};
+  for (final raw in uids) {
+    final uid = raw.trim();
+    if (!isStaffKycUid(uid) || !seen.add(uid)) continue;
+    cleaned.add(uid);
+  }
+  final chunks = <List<String>>[];
+  for (var i = 0; i < cleaned.length; i += cap) {
+    final end = i + cap > cleaned.length ? cleaned.length : i + cap;
+    chunks.add(cleaned.sublist(i, end));
+  }
+  return chunks;
+}
+
+/// True when `staffKyc` is missing, unreachable, or otherwise cannot serve this environment.
+bool isStaffKycUnavailable(Object error) {
+  if (error is StaffOpsException) {
+    return error.code == 'network' ||
+        error.code == 'unavailable' ||
+        error.code == 'not-found' ||
+        error.code == 'unimplemented' ||
+        error.code == 'internal';
+  }
+  return true;
+}
+
+Map<String, dynamic> _asStringKeyedMap(dynamic value) {
+  if (value is Map<String, dynamic>) return value;
+  if (value is Map) return value.map((key, item) => MapEntry(key.toString(), item));
+  return <String, dynamic>{};
+}
+
+int? parseStaffKycMillis(dynamic value) {
+  if (value == null) return null;
+  if (value is num) return value.toInt();
+  if (value is String) return int.tryParse(value.trim());
+  if (value is Map) {
+    final seconds = value['seconds'] ?? value['_seconds'];
+    if (seconds is num) return seconds.toInt() * 1000;
+  }
+  return null;
+}
+
+/// Accepts a 0..1 score or a 0..100 percentage and returns a 0..1 value.
+double normalizeKycConfidence(dynamic value) {
+  final n = value is num ? value.toDouble() : double.tryParse(value?.toString() ?? '');
+  if (n == null || n.isNaN || n.isInfinite) return 0;
+  if (n > 1 && n <= 100) return (n / 100).clamp(0, 1).toDouble();
+  return n.clamp(0, 1).toDouble();
+}
+
+String formatKycConfidence(double confidence) => '${(normalizeKycConfidence(confidence) * 100).round()}%';
+
+String? _httpsUrl(dynamic value) {
+  final text = value?.toString().trim() ?? '';
+  if (text.startsWith('https://')) return text;
+  return null;
+}
+
+bool isPrivateKycMediaRef(String? value) {
+  final text = value?.trim() ?? '';
+  return text.startsWith('kyc_private/');
+}
+
+/// Prefer a signed https URL. Fall back to a stored legacy https URL. Never use a
+/// private `kyc_private/...` path as an image source.
+String? resolveKycDisplayUrl({String? signedUrl, String? storedRef}) {
+  final signed = _httpsUrl(signedUrl);
+  if (signed != null) return signed;
+  return _httpsUrl(storedRef);
+}
+
+class KycSectionVerdict {
+  final String status;
+  final String riskLevel;
+  final String recommendedAction;
+  final double confidence;
+  final Map<String, String> extracted;
+  final Map<String, bool?> checks;
+  final List<String> flags;
+  final String summary;
+  final String? model;
+  final int? screenedAt;
+  final String? mediaHash;
+  final String? error;
+
+  const KycSectionVerdict({
+    required this.status,
+    required this.riskLevel,
+    required this.recommendedAction,
+    required this.confidence,
+    required this.extracted,
+    required this.checks,
+    required this.flags,
+    required this.summary,
+    this.model,
+    this.screenedAt,
+    this.mediaHash,
+    this.error,
+  });
+
+  bool get isFailed => status == 'failed';
+  bool get isCompleted => status == 'completed';
+
+  factory KycSectionVerdict.fromMap(dynamic raw) {
+    final map = _asStringKeyedMap(raw);
+    final extractedRaw = _asStringKeyedMap(map['extracted']);
+    final extracted = <String, String>{};
+    extractedRaw.forEach((key, value) {
+      final text = value?.toString().trim() ?? '';
+      if (text.isNotEmpty) extracted[key] = text;
+    });
+    final checksRaw = _asStringKeyedMap(map['checks']);
+    final checks = <String, bool?>{};
+    checksRaw.forEach((key, value) {
+      if (value is bool) {
+        checks[key] = value;
+      } else if (value == null) {
+        checks[key] = null;
+      } else {
+        final text = value.toString().toLowerCase().trim();
+        if (text == 'true' || text == 'yes') {
+          checks[key] = true;
+        } else if (text == 'false' || text == 'no') {
+          checks[key] = false;
+        } else {
+          checks[key] = null;
+        }
+      }
+    });
+    final flags = <String>[];
+    final flagsRaw = map['flags'];
+    if (flagsRaw is List) {
+      for (final flag in flagsRaw) {
+        final text = flag?.toString().trim() ?? '';
+        if (text.isNotEmpty) flags.add(text);
+      }
+    }
+    final statusRaw = (map['status'] ?? '').toString().trim().toLowerCase();
+    final status = statusRaw == 'failed' ? 'failed' : (statusRaw == 'completed' ? 'completed' : statusRaw);
+    final riskRaw = (map['riskLevel'] ?? '').toString().trim().toLowerCase();
+    final riskLevel = (riskRaw == 'low' || riskRaw == 'medium' || riskRaw == 'high') ? riskRaw : 'medium';
+    final actionRaw = (map['recommendedAction'] ?? '').toString().trim();
+    final recommendedAction =
+        (actionRaw == 'approve_candidate' || actionRaw == 'manual_review' || actionRaw == 'reject_candidate')
+        ? actionRaw
+        : 'manual_review';
+    final error = map['error']?.toString().trim();
+    return KycSectionVerdict(
+      status: status.isEmpty ? 'failed' : status,
+      riskLevel: riskLevel,
+      recommendedAction: recommendedAction,
+      confidence: normalizeKycConfidence(map['confidence']),
+      extracted: extracted,
+      checks: checks,
+      flags: flags,
+      summary: (map['summary'] ?? '').toString().trim(),
+      model: _nonEmpty(map['model']),
+      screenedAt: parseStaffKycMillis(map['screenedAt']),
+      mediaHash: _nonEmpty(map['mediaHash']),
+      error: (error == null || error.isEmpty) ? null : error,
+    );
+  }
+}
+
+class KycScreeningDoc {
+  final String uid;
+  final int? updatedAt;
+  final KycSectionVerdict? idVerification;
+  final KycSectionVerdict? backgroundCheck;
+
+  const KycScreeningDoc({
+    required this.uid,
+    this.updatedAt,
+    this.idVerification,
+    this.backgroundCheck,
+  });
+
+  KycSectionVerdict? section(String name) {
+    if (name == 'idVerification') return idVerification;
+    if (name == 'backgroundCheck') return backgroundCheck;
+    return null;
+  }
+
+  factory KycScreeningDoc.fromMap(String uid, dynamic raw) {
+    final map = _asStringKeyedMap(raw);
+    final idRaw = map['idVerification'];
+    final bgRaw = map['backgroundCheck'];
+    return KycScreeningDoc(
+      uid: _nonEmpty(map['uid']) ?? uid,
+      updatedAt: parseStaffKycMillis(map['updatedAt']),
+      idVerification: idRaw is Map ? KycSectionVerdict.fromMap(idRaw) : null,
+      backgroundCheck: bgRaw is Map ? KycSectionVerdict.fromMap(bgRaw) : null,
+    );
+  }
+}
+
+class KycScreeningLookup {
+  final String uid;
+  final KycScreeningDoc? screening;
+
+  const KycScreeningLookup({required this.uid, required this.screening});
+}
+
+KycScreeningLookup parseStaffKycGetScreening(Map<String, dynamic> result) {
+  final uid = (result['uid'] ?? '').toString();
+  final screening = result['screening'];
+  if (screening == null) return KycScreeningLookup(uid: uid, screening: null);
+  if (screening is! Map) return KycScreeningLookup(uid: uid, screening: null);
+  return KycScreeningLookup(uid: uid, screening: KycScreeningDoc.fromMap(uid, screening));
+}
+
+Map<String, KycScreeningDoc?> parseStaffKycGetScreenings(Map<String, dynamic> result) {
+  final raw = result['screenings'];
+  final out = <String, KycScreeningDoc?>{};
+  if (raw is! Map) return out;
+  raw.forEach((key, value) {
+    final uid = key.toString();
+    if (value == null) {
+      out[uid] = null;
+    } else if (value is Map) {
+      out[uid] = KycScreeningDoc.fromMap(uid, value);
+    } else {
+      out[uid] = null;
+    }
+  });
+  return out;
+}
+
+/// `rescreen` returns `{ uid, idVerification?, backgroundCheck? }` rather than a nested screening.
+KycScreeningDoc parseStaffKycRescreen(Map<String, dynamic> result, {KycScreeningDoc? previous}) {
+  final uid = (result['uid'] ?? previous?.uid ?? '').toString();
+  final parsed = KycScreeningDoc.fromMap(uid, result);
+  return KycScreeningDoc(
+    uid: uid,
+    updatedAt: parsed.updatedAt ?? previous?.updatedAt,
+    idVerification: parsed.idVerification ?? previous?.idVerification,
+    backgroundCheck: parsed.backgroundCheck ?? previous?.backgroundCheck,
+  );
+}
+
+class KycDocumentUrls {
+  final String uid;
+  final int? expiresAt;
+  final String? frontUrl;
+  final String? backUrl;
+  final String? selfieUrl;
+  final String? documentUrl;
+
+  const KycDocumentUrls({
+    required this.uid,
+    this.expiresAt,
+    this.frontUrl,
+    this.backUrl,
+    this.selfieUrl,
+    this.documentUrl,
+  });
+
+  factory KycDocumentUrls.fromMap(Map<String, dynamic> result) {
+    final id = _asStringKeyedMap(result['idVerification']);
+    final bg = _asStringKeyedMap(result['backgroundCheck']);
+    return KycDocumentUrls(
+      uid: (result['uid'] ?? '').toString(),
+      expiresAt: parseStaffKycMillis(result['expiresAt']),
+      frontUrl: _httpsUrl(id['frontUrl']),
+      backUrl: _httpsUrl(id['backUrl']),
+      selfieUrl: _httpsUrl(id['selfieUrl']),
+      documentUrl: _httpsUrl(bg['documentUrl']),
+    );
+  }
+}
+
+/// Compact queue badge: `low` / `medium` / `high` / `pending` / `failed`.
+String kycScreeningQueueBadge(KycScreeningDoc? screening, {required bool loaded}) {
+  if (!loaded) return 'pending';
+  if (screening == null) return 'pending';
+  final sections = [screening.idVerification, screening.backgroundCheck].whereType<KycSectionVerdict>().toList();
+  if (sections.isEmpty) return 'pending';
+  if (sections.any((section) => section.isFailed)) return 'failed';
+  if (sections.any((section) => section.riskLevel == 'high')) return 'high';
+  if (sections.any((section) => section.riskLevel == 'medium')) return 'medium';
+  if (sections.every((section) => section.riskLevel == 'low')) return 'low';
+  return 'pending';
+}
+
+String kycScreeningQueueBadgeLabel(String badge) {
+  switch (badge) {
+    case 'low':
+      return 'Low risk';
+    case 'medium':
+      return 'Medium risk';
+    case 'high':
+      return 'High risk';
+    case 'failed':
+      return 'AI failed';
+    default:
+      return 'AI pending';
+  }
+}
+
+String kycRecommendedActionLabel(String action) {
+  switch (action) {
+    case 'approve_candidate':
+      return 'Approve candidate';
+    case 'reject_candidate':
+      return 'Reject candidate';
+    default:
+      return 'Manual review';
+  }
+}
