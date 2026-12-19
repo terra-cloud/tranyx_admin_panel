@@ -124,16 +124,11 @@ void ensureSupportedStaffOpsAction(String action) {
   }
 }
 
-/// Web attestation actually constructed for App Check. Fraud Defense is reCAPTCHA Enterprise.
-/// Classic reCAPTCHA v3 is not a value here.
-enum AppCheckWebAttestation { recaptchaEnterprise, debug }
-
 /// One of the four Firebase apps this portal already initializes.
 ///
 /// [mintsStaffOpsTokens] is true only for the workspace app. `staffOps` is invoked with that
-/// named app, and that same project verifies the ID token and the App Check token.
-/// `tranyx-admin-portal` is portal sign-in and Hosting. Its token is not reused for workspace
-/// functions.
+/// named app, and that same project verifies the ID token. `tranyx-admin-portal` is portal
+/// sign-in and Hosting. Its token is not reused for workspace functions.
 class PortalFirebaseApp {
   final String alias;
   final String firebaseAppName;
@@ -141,18 +136,12 @@ class PortalFirebaseApp {
   final String appId;
   final bool mintsStaffOpsTokens;
 
-  /// Console registration that was actually reported. This is not a site key.
-  /// Only `tranyx-app` is reported registered among the workspace projects.
-  /// `tranyx-admin-portal` is a separate Fraud Defense registration and does not mint staffOps tokens.
-  final bool appCheckRegistrationReported;
-
   const PortalFirebaseApp({
     required this.alias,
     required this.firebaseAppName,
     required this.projectId,
     required this.appId,
     required this.mintsStaffOpsTokens,
-    required this.appCheckRegistrationReported,
   });
 }
 
@@ -163,7 +152,6 @@ const List<PortalFirebaseApp> portalFirebaseApps = [
     projectId: 'tranyx-admin-portal',
     appId: '1:998364264423:web:f32052956a463360996f42',
     mintsStaffOpsTokens: false,
-    appCheckRegistrationReported: true,
   ),
   PortalFirebaseApp(
     alias: 'dev',
@@ -171,7 +159,6 @@ const List<PortalFirebaseApp> portalFirebaseApps = [
     projectId: 'tranyx-dev',
     appId: '1:709467070093:web:4d38bcfda904b0d5df4cc4',
     mintsStaffOpsTokens: true,
-    appCheckRegistrationReported: false,
   ),
   PortalFirebaseApp(
     alias: 'uat',
@@ -179,7 +166,6 @@ const List<PortalFirebaseApp> portalFirebaseApps = [
     projectId: 'tranyx-uat',
     appId: '1:108125328804:web:f7ada108909ef0a5881d31',
     mintsStaffOpsTokens: true,
-    appCheckRegistrationReported: false,
   ),
   PortalFirebaseApp(
     alias: 'prod',
@@ -187,225 +173,29 @@ const List<PortalFirebaseApp> portalFirebaseApps = [
     projectId: 'tranyx-app',
     appId: '1:174332525079:web:4ad05af27a88c4ba8f7a52',
     mintsStaffOpsTokens: true,
-    appCheckRegistrationReported: true,
   ),
 ];
 
 const String portalAuthProjectId = 'tranyx-admin-portal';
 
-/// Public Fraud Defense site key for the tranyx-app web app
-/// `1:174332525079:web:4ad05af27a88c4ba8f7a52`. Not a secret. Dev and UAT have no key.
-const String prodEnterpriseSiteKey = '6LcSphouAAAAAHFEBkUyC0F8wK01xo3FGyrVCjtM';
-
-/// Public Fraud Defense site-key defines. Dev and UAT stay empty. Production defaults to
-/// [prodEnterpriseSiteKey] unless a build overrides the dart-define.
-/// These are reCAPTCHA Enterprise site keys, never classic reCAPTCHA keys and never secrets.
-const Map<String, String> appCheckSiteKeyDefines = {
-  'tranyx-dev': 'APP_CHECK_RECAPTCHA_ENTERPRISE_SITE_KEY_DEV',
-  'tranyx-uat': 'APP_CHECK_RECAPTCHA_ENTERPRISE_SITE_KEY_UAT',
-  'tranyx-app': 'APP_CHECK_RECAPTCHA_ENTERPRISE_SITE_KEY_PROD',
-};
-
-/// Resolved App Check setup for one Firebase project. [ready] is false when the client must
-/// not call staffOps. Debug tokens are honored only when [emulator] is true.
-class AppCheckClientConfig {
-  final String projectId;
-  final String? defineName;
-  final String? siteKey;
-  final bool emulator;
-  final bool useDebugToken;
-  final String? debugToken;
-  final AppCheckWebAttestation? attestation;
-  final String? blockingReason;
-
-  const AppCheckClientConfig({
-    required this.projectId,
-    required this.defineName,
-    required this.siteKey,
-    required this.emulator,
-    required this.useDebugToken,
-    required this.debugToken,
-    required this.attestation,
-    required this.blockingReason,
-  });
-
-  bool get ready => blockingReason == null;
-
-  /// Reads dart-defines. Tests should call [resolveAppCheckConfig] with explicit strings.
-  factory AppCheckClientConfig.forProject(String projectId) {
-    return resolveAppCheckConfig(
-      projectId: projectId,
-      functionsBaseUrl: const String.fromEnvironment('FUNCTIONS_BASE_URL'),
-      siteKeysByDefine: const {
-        'APP_CHECK_RECAPTCHA_ENTERPRISE_SITE_KEY_DEV': String.fromEnvironment(
-          'APP_CHECK_RECAPTCHA_ENTERPRISE_SITE_KEY_DEV',
-        ),
-        'APP_CHECK_RECAPTCHA_ENTERPRISE_SITE_KEY_UAT': String.fromEnvironment(
-          'APP_CHECK_RECAPTCHA_ENTERPRISE_SITE_KEY_UAT',
-        ),
-        'APP_CHECK_RECAPTCHA_ENTERPRISE_SITE_KEY_PROD': String.fromEnvironment(
-          'APP_CHECK_RECAPTCHA_ENTERPRISE_SITE_KEY_PROD',
-          defaultValue: prodEnterpriseSiteKey,
-        ),
-      },
-      debugToken: const String.fromEnvironment('APP_CHECK_DEBUG_TOKEN'),
-    );
-  }
-}
-
-/// Whether a Hosting release may compile the production App Check key.
-/// A fixture compile is never allowed through this gate. [message] does not include the key.
+/// Whether a Hosting release may compile. A fixture compile is never allowed through this gate.
 class HostingReleaseGate {
   final bool allowed;
   final String message;
   const HostingReleaseGate({required this.allowed, required this.message});
 }
 
-HostingReleaseGate evaluateHostingRelease({
-  required String prodEnterpriseSiteKey,
-  required String debugToken,
-  required String functionsBaseUrl,
-}) {
+HostingReleaseGate evaluateHostingRelease({required String functionsBaseUrl}) {
   if (functionsBaseUrl.trim().isNotEmpty) {
     return const HostingReleaseGate(
       allowed: false,
       message: 'Release Hosting refused: FUNCTIONS_BASE_URL is set. An emulator base is not a production build. No build/jaspr artifact was produced.',
     );
   }
-  if (debugToken.trim().isNotEmpty) {
-    return const HostingReleaseGate(
-      allowed: false,
-      message: 'Release Hosting refused: APP_CHECK_DEBUG_TOKEN is set. Debug tokens are emulator-only and must not be compiled into Hosting. No build/jaspr artifact was produced.',
-    );
-  }
-  if (!isUsableRecaptchaSiteKey(prodEnterpriseSiteKey)) {
-    return const HostingReleaseGate(
-      allowed: false,
-      message: 'Release Hosting refused: APP_CHECK_RECAPTCHA_ENTERPRISE_SITE_KEY_PROD is missing or not a usable reCAPTCHA Enterprise site key for tranyx-app web app 1:174332525079:web:4ad05af27a88c4ba8f7a52. No build/jaspr artifact was produced. A fixture compile is not a Hosting release.',
-    );
-  }
   return const HostingReleaseGate(
     allowed: true,
-    message: 'Release App Check site key is present and shaped like a public Enterprise key. This does not prove it is the key registered for tranyx-app.',
+    message: 'Release Hosting compile is allowed. reCAPTCHA Enterprise is not required for this build.',
   );
-}
-
-bool isUsableRecaptchaSiteKey(String raw) {
-  if (raw.isEmpty || raw != raw.trim()) return false;
-  if (raw.length < 20 || raw.length > 200) return false;
-  if (!RegExp(r'^[A-Za-z0-9_-]+$').hasMatch(raw)) return false;
-  final lower = raw.toLowerCase();
-  const blocked = ['changeme', 'placeholder', 'yoursitekey', 'your-site-key', 'todo', 'insert', 'example', 'xxx'];
-  for (final word in blocked) {
-    if (lower == word || lower.startsWith('$word-') || lower.startsWith('${word}_')) return false;
-  }
-  return true;
-}
-
-bool isUsableAppCheckDebugToken(String raw) {
-  return RegExp(r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$')
-          .hasMatch(raw.trim()) &&
-      raw.trim() == raw;
-}
-
-AppCheckClientConfig resolveAppCheckConfig({
-  required String projectId,
-  required String functionsBaseUrl,
-  required Map<String, String> siteKeysByDefine,
-  required String debugToken,
-}) {
-  final emulator = functionsBaseUrl.trim().isNotEmpty;
-  final define = appCheckSiteKeyDefines[projectId];
-  final debugOk = isUsableAppCheckDebugToken(debugToken);
-  if (define == null) {
-    final portal = projectId == portalAuthProjectId;
-    return AppCheckClientConfig(
-      projectId: projectId,
-      defineName: null,
-      siteKey: null,
-      emulator: emulator,
-      useDebugToken: false,
-      debugToken: null,
-      attestation: null,
-      blockingReason: portal
-          ? 'Project $portalAuthProjectId is portal sign-in and Hosting. staffOps runs on the selected workspace project (tranyx-dev, tranyx-uat, or tranyx-app) and verifies App Check there. A token from $portalAuthProjectId is not sent. No request was sent and enforcement was not disabled.'
-          : 'No Fraud Defense site-key setting is known for Firebase project "$projectId". '
-                'Workspace defines: APP_CHECK_RECAPTCHA_ENTERPRISE_SITE_KEY_DEV (tranyx-dev), '
-                '_UAT (tranyx-uat), _PROD (tranyx-app). '
-                'No staffOps request was sent. App Check enforcement was not disabled.',
-    );
-  }
-
-  final rawKey = siteKeysByDefine[define] ?? '';
-  final keyOk = isUsableRecaptchaSiteKey(rawKey);
-  if (emulator && debugOk) {
-    return AppCheckClientConfig(
-      projectId: projectId,
-      defineName: define,
-      siteKey: keyOk ? rawKey : null,
-      emulator: true,
-      useDebugToken: true,
-      debugToken: debugToken,
-      attestation: AppCheckWebAttestation.debug,
-      blockingReason: null,
-    );
-  }
-
-  final app = _portalApp(projectId);
-  final appNote = app == null ? '' : ' Web app ${app.appId}.';
-  if (!keyOk) {
-    final why = rawKey.trim().isEmpty ? '$define is empty.' : '$define is not a usable reCAPTCHA Enterprise site key.';
-    final debugNote = !emulator && debugToken.trim().isNotEmpty
-        ? ' APP_CHECK_DEBUG_TOKEN is ignored unless FUNCTIONS_BASE_URL points at an emulator.'
-        : emulator && debugToken.trim().isNotEmpty && !debugOk
-        ? ' APP_CHECK_DEBUG_TOKEN is set but is not a UUID, so it was not used.'
-        : '';
-    final registration = app == null
-        ? ''
-        : !app.mintsStaffOpsTokens
-        ? ''
-        : app.appCheckRegistrationReported
-        ? ' Among tranyx-dev, tranyx-uat, and tranyx-app, only tranyx-app is reported as App Check-registered. Its provider and public site key were not verified for this build, so none is assumed.'
-        : ' $projectId is not reported as App Check-registered. No provider or site key is assumed for it.';
-    return AppCheckClientConfig(
-      projectId: projectId,
-      defineName: define,
-      siteKey: null,
-      emulator: emulator,
-      useDebugToken: false,
-      debugToken: null,
-      attestation: null,
-      blockingReason:
-          'App Check is not configured for $projectId. staffOps enforces App Check '
-          '(ENFORCE_APP_CHECK defaults to true) and this client does not change that. '
-          'ReCaptchaEnterpriseProvider is used only when this project\'s public Enterprise site key is supplied. '
-          'Classic reCAPTCHA v3 is not used. '
-          '$why Pass --dart-define=$define=<the public Enterprise site key for this project>. '
-          'Copy that non-secret key from Google Cloud Fraud Defense for project $projectId '
-          '(score-based Web key whose domains include this admin origin), the same key registered on that project\'s web app in Firebase App Check. '
-          'Do not use a classic reCAPTCHA key, a secret key, or the tranyx-admin-portal Fraud Defense registration. '
-          'Docs: https://firebase.google.com/docs/app-check/flutter/recaptcha-enterprise-provider. '
-          'No staffOps request was sent.$registration$debugNote$appNote',
-    );
-  }
-
-  return AppCheckClientConfig(
-    projectId: projectId,
-    defineName: define,
-    siteKey: rawKey,
-    emulator: emulator,
-    useDebugToken: false,
-    debugToken: null,
-    attestation: AppCheckWebAttestation.recaptchaEnterprise,
-    blockingReason: null,
-  );
-}
-
-PortalFirebaseApp? _portalApp(String projectId) {
-  for (final app in portalFirebaseApps) {
-    if (app.projectId == projectId) return app;
-  }
-  return null;
 }
 
 String staffOpsUrl({required String projectId, required String functionsBaseUrl}) {
@@ -425,14 +215,13 @@ class StaffOpsHttpRequest {
 }
 
 /// Builds the callable HTTP request. Throws before any network I/O when the action, the
-/// idempotency key, the ID token, or the App Check token is missing.
+/// idempotency key, or the ID token is missing. App Check is not required.
 StaffOpsHttpRequest prepareStaffOpsCall({
   required String url,
   required String action,
   required String idempotencyKey,
   required Map<String, dynamic> data,
   required String? idToken,
-  required String? appCheckToken,
 }) {
   ensureSupportedStaffOpsAction(action);
   if (idempotencyKey.trim().isEmpty) {
@@ -442,18 +231,11 @@ StaffOpsHttpRequest prepareStaffOpsCall({
       detailCode: 'IDEMPOTENCY_KEY_REQUIRED',
     );
   }
-  if (idToken == null || idToken.isEmpty) {
+  final token = idToken?.trim() ?? '';
+  if (token.isEmpty) {
     throw const StaffOpsException(
       'unauthenticated',
       'You are not signed in to this environment. Sign out and in again.',
-    );
-  }
-  final token = appCheckToken?.trim() ?? '';
-  if (token.isEmpty) {
-    throw const StaffOpsException(
-      'failed-precondition',
-      'App Check token is missing. staffOps enforces App Check (ENFORCE_APP_CHECK defaults to true). No request was sent and enforcement was not disabled.',
-      detailCode: 'APP_CHECK_TOKEN_MISSING',
     );
   }
   final payload = <String, dynamic>{...data, 'idempotencyKey': idempotencyKey, 'action': action};
@@ -461,8 +243,7 @@ StaffOpsHttpRequest prepareStaffOpsCall({
     url: url,
     headers: {
       'Content-Type': 'application/json',
-      'Authorization': 'Bearer $idToken',
-      'X-Firebase-AppCheck': token,
+      'Authorization': 'Bearer $token',
     },
     body: jsonEncode({'data': payload}),
   );
