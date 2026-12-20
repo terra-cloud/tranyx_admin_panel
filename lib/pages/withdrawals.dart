@@ -8,6 +8,7 @@ import 'package:jaspr_router/jaspr_router.dart';
 import 'package:web/web.dart' as web;
 
 import '../app.dart';
+import '../core/activity/activity_targets.dart';
 import '../core/providers/environment_provider.dart';
 import '../core/services/imgbb_service.dart';
 import 'users.dart';
@@ -618,7 +619,13 @@ class _WithdrawalsPageState extends State<WithdrawalsPage> {
     });
   }
 
+  void _closeTransaction() {
+    context.read(selectedPlatformTransactionIdProvider.notifier).state = null;
+    setState(() => _inspectingTransaction = null);
+  }
+
   void _closeInspector() {
+    context.read(selectedPlatformTransactionIdProvider.notifier).state = null;
     setState(() {
       _inspectingWithdrawal = null;
       _inspectingTransaction = null;
@@ -1063,6 +1070,16 @@ class _WithdrawalsPageState extends State<WithdrawalsPage> {
 
     final allWithdrawals = withdrawalsAsync.value ?? [];
     final allTransactions = transactionsAsync.value ?? [];
+    final selectedTxId = context.watch(selectedPlatformTransactionIdProvider);
+    if (selectedTxId != null && selectedTxId.isNotEmpty && _inspectingTransaction?.id != selectedTxId) {
+      for (final tx in allTransactions) {
+        if (tx.id == selectedTxId) {
+          _inspectingTransaction = tx;
+          _activeTab = 'realtime_tx';
+          break;
+        }
+      }
+    }
     final allDeposits = depositRequestsAsync.value ?? [];
     final usersList = usersAsync.value ?? [];
 
@@ -2542,7 +2559,7 @@ class _WithdrawalsPageState extends State<WithdrawalsPage> {
                 h3(classes: 'text-sm font-black text-zinc-900', [Component.text('Transaction Details')]),
               ]),
               button(
-                onClick: () => setState(() => _inspectingTransaction = null),
+                onClick: _closeTransaction,
                 classes: 'w-7 h-7 rounded-full bg-zinc-100 text-zinc-500 flex items-center justify-center font-bold text-xs border-0 cursor-pointer',
                 [Component.text('✕')],
               ),
@@ -2583,7 +2600,7 @@ class _WithdrawalsPageState extends State<WithdrawalsPage> {
 
             div(classes: 'flex justify-end pt-2', [
               button(
-                onClick: () => setState(() => _inspectingTransaction = null),
+                onClick: _closeTransaction,
                 classes: 'px-5 py-2.5 rounded-2xl bg-zinc-900 hover:bg-black text-white font-bold text-xs cursor-pointer',
                 [Component.text('Close')],
               ),
