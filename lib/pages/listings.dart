@@ -6,6 +6,7 @@ import 'package:jaspr_riverpod/jaspr_riverpod.dart';
 import 'package:riverpod/legacy.dart';
 
 import '../core/providers/environment_provider.dart';
+import '../core/services/staff_ops_service.dart';
 import 'listing_area_editor.dart';
 
 // Navigation tab: 'services', 'vehicles', 'properties'
@@ -205,6 +206,25 @@ class _ListingsPageState extends State<ListingsPage> {
   // Q&A text states
   final Map<String, String> _activeReplies = {};
   String _newQuestionText = '';
+  final StaffOpsIdempotencyKeys _staffOpsKeys = StaffOpsIdempotencyKeys();
+
+  /// Services / jobs hold employer escrow. Remove must refund through staffOps, then drop the listing.
+  /// Vehicle and property listings keep the existing client delete.
+  Future<void> _removeListing(BuildContext context, String listingId, String activeTab) async {
+    if (activeTab == 'vehicles' || activeTab == 'properties') {
+      final firestore = context.read(firestoreProvider);
+      final col = activeTab == 'vehicles' ? 'rentals' : 'properties';
+      await firestore.collection(col).doc(listingId).delete();
+      return;
+    }
+    final app = await context.read(firebaseAppProvider.future);
+    await withStableStaffOpsKey(
+      _staffOpsKeys,
+      'adminDeleteJob',
+      listingId,
+      (key) => callStaffOps(app, 'adminDeleteJob', {'jobId': listingId}, idempotencyKey: key),
+    );
+  }
 
   @override
   Component build(BuildContext context) {
@@ -769,16 +789,14 @@ class _ListingsPageState extends State<ListingsPage> {
                   button(
                     onClick: () async {
                       if (web.window.confirm('Are you absolutely sure you want to permanently delete this listing?')) {
-                        final firestore = context.read(firestoreProvider);
-                        final col = activeTab == 'vehicles'
-                            ? 'rentals'
-                            : activeTab == 'properties'
-                            ? 'properties'
-                            : 'jobs';
-                        await firestore.collection(col).doc(_detailsModalItem!.id).delete();
-                        context.invalidate(paginatedListingsProvider);
-                        context.read(selectedListingIdProvider.notifier).state = null;
-                        setState(() => _detailsModalItem = null);
+                        try {
+                          await _removeListing(context, _detailsModalItem!.id, activeTab);
+                          context.invalidate(paginatedListingsProvider);
+                          context.read(selectedListingIdProvider.notifier).state = null;
+                          setState(() => _detailsModalItem = null);
+                        } catch (e) {
+                          web.window.alert('Could not remove listing: $e');
+                        }
                       }
                     },
                     classes: 'px-4 py-2 bg-red-500 hover:bg-red-600 text-white text-[10px] font-extrabold tracking-wide uppercase rounded-xl transition-all shadow-md shadow-red-500/10',
@@ -1086,14 +1104,12 @@ class _ListingsPageState extends State<ListingsPage> {
                                   if (web.window.confirm(
                                     'Are you absolutely sure you want to permanently delete this listing?',
                                   )) {
-                                    final firestore = context.read(firestoreProvider);
-                                    final col = activeTab == 'vehicles'
-                                        ? 'rentals'
-                                        : activeTab == 'properties'
-                                        ? 'properties'
-                                        : 'jobs';
-                                    await firestore.collection(col).doc(item.id).delete();
-                                    context.invalidate(paginatedListingsProvider);
+                                    try {
+                                      await _removeListing(context, item.id, activeTab);
+                                      context.invalidate(paginatedListingsProvider);
+                                    } catch (e) {
+                                      web.window.alert('Could not remove listing: $e');
+                                    }
                                   }
                                 },
                               },

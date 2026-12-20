@@ -18,10 +18,11 @@ const Set<String> supportedStaffOpsActions = {
   'createManualWithdrawal',
   'approveDeposit',
   'resolveDispute',
+  'adminDeleteJob',
 };
 
 const String knownStaffOpsActionsLabel =
-    'claimWithdrawal, releaseClaim, rejectWithdrawal, submitWithdrawalProof, createManualWithdrawal, approveDeposit, resolveDispute';
+    'claimWithdrawal, releaseClaim, rejectWithdrawal, submitWithdrawalProof, createManualWithdrawal, approveDeposit, resolveDispute, adminDeleteJob';
 
 /// Operations this portal must not perform. Nothing here writes Firestore.
 enum MissingStaffOp { settleP2pAsStaff, manualP2p }
