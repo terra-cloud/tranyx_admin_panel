@@ -409,7 +409,8 @@ void main() async {
           !supportedStaffOpsActions.contains('approveWithdrawal') &&
           staffCannotSettleP2pMessage.contains('updateP2pWithdrawal') &&
           supportedStaffOpsActions.contains('submitWithdrawalProof') &&
-          supportedStaffOpsActions.contains('createManualWithdrawal'),
+          supportedStaffOpsActions.contains('createManualWithdrawal') &&
+          supportedStaffOpsActions.contains('adminDeleteJob'),
     );
     final uuid = newStaffOpsUuid();
     check(
